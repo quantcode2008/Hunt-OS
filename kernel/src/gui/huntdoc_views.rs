@@ -311,13 +311,16 @@ pub fn build_quick_settings_huntdoc(
     } else {
         out.push_str("[color: amber | SAS:LOCKED]\n");
     }
-    out.push_toggle("qs_wifi", s.wifi_on, "WiFi");
+    if cfg!(feature = "deferred-wifi") {
+        out.push_toggle("qs_wifi", s.wifi_on, "WiFi");
+    } else {
+        out.push_str("\\[  \\] WiFi (Not available)");
+    }
     out.push_str(" ");
     out.push_link("cap:0", "cap[0]");
     out.push_str("\n");
 
-    out.push_toggle("qs_bt", s.bluetooth_on, "BT");
-    out.push_str(" ");
+    out.push_str("\\[  \\] BT (Not available) ");
     out.push_link("cap:1", "cap[1]");
     out.push_str("\n");
 

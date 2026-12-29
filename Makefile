@@ -30,7 +30,7 @@ MBR_BIN := $(TARGET_DIR)/mbr512.bin
 UEFI_BIN := $(TARGET_DIR)/x86_64-unknown-uefi/debug/hunt_uefi.efi
 UEFI_ESP := $(TARGET_DIR)/uefi_esp.img
 
-.PHONY: all build run run-gui run-gui-classic run-tpm debug iso sign-release pre-publish-check test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc fuzz-huntdoc fuzz-parsers test-manual test-wm test-parity test-input test-features test-hardening test-sec-regression test-deferred test-unit test-stress test-perf soak-24h test-powercut test-hw-matrix test-repro test-release test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
+.PHONY: all build run run-gui run-gui-classic run-tpm debug iso sign-release pre-publish-check test test-step0 test-step1 test-capability test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-argb test-assets test-huntdoc fuzz-huntdoc fuzz-parsers test-manual test-wm test-parity test-input test-features test-hardening test-sec-regression test-deferred test-ui2 test-unit test-stress test-perf soak-24h test-powercut test-hw-matrix test-repro test-release test-custom test-uefi test-limine test-legacy test-tamper test-all clean disk uefi
 
 all: build disk uefi
 
@@ -69,12 +69,12 @@ $(USER_HAPP): userland/libc_lite/src/lib.rs userland/hello_app/src/main.rs userl
 	$(OBJCOPY) --strip-all userland/compositor_svc/target/x86_64-unknown-none/release/compositor_svc $(TARGET_DIR)/compositor_svc.elf
 	python3 tools/sign_happ.py --elf $(TARGET_DIR)/hello_app.elf --anomaly-elf $(TARGET_DIR)/anomaly_service.elf --compositor-elf $(TARGET_DIR)/compositor_svc.elf --out-dir $(TARGET_DIR)
 
-$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/sec_regression.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/display.rs kernel/src/gui/boot_screen.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/sprites.rs kernel/src/gui/text_cell.rs kernel/src/gui/huntdoc.rs kernel/src/gui/huntdoc_views.rs kernel/src/gui/huntscript.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/drivers/ps2.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/iommu.rs kernel/src/drivers/usb/firewall.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/net/iwlwifi.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs kernel/src/net/acoustic_qr.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
+$(KERNEL_ELF64): Cargo.toml rust-toolchain.toml $(USER_HAPP) kernel/src/main.rs kernel/src/sec_regression.rs kernel/src/no_std_tests.rs kernel/src/stress.rs kernel/src/audit_log.rs kernel/src/deadman.rs kernel/src/ttd.rs kernel/src/gdt.rs kernel/src/idt.rs kernel/src/apic.rs kernel/src/interrupts.rs kernel/src/capability.rs kernel/src/syscall.rs kernel/src/app_loader.rs kernel/src/persona.rs kernel/src/tools.rs kernel/src/shell/mod.rs kernel/src/gui/mod.rs kernel/src/gui/argb.rs kernel/src/gui/assets.rs kernel/src/gui/assets_manifest.rs kernel/src/gui/png_dec.rs kernel/src/gui/ttf_font.rs kernel/src/gui/display.rs kernel/src/gui/boot_screen.rs kernel/src/gui/compositor.rs kernel/src/gui/wm.rs kernel/src/gui/font.rs kernel/src/gui/sprites.rs kernel/src/gui/text_cell.rs kernel/src/gui/huntdoc.rs kernel/src/gui/huntdoc_views.rs kernel/src/gui/huntscript.rs kernel/src/gui/trusted_input.rs kernel/src/drivers/framebuffer.rs kernel/src/drivers/ps2.rs kernel/src/crypto/mod.rs kernel/src/crypto/tpm.rs kernel/src/crypto/fde.rs kernel/src/crypto/shamir.rs kernel/src/crypto/duress.rs kernel/src/crypto/csprng.rs kernel/src/crypto/locked_keys.rs kernel/src/crypto/hw_mem_enc.rs kernel/src/crypto/dudect.rs kernel/src/crypto/vectors.rs kernel/src/drivers/mod.rs kernel/src/drivers/pci.rs kernel/src/drivers/iommu.rs kernel/src/drivers/usb/firewall.rs kernel/src/drivers/net/e1000.rs kernel/src/drivers/net/iwlwifi.rs kernel/src/drivers/storage/ata_pio.rs kernel/src/fs/mod.rs kernel/src/fs/vfs.rs kernel/src/fs/ext2.rs kernel/src/fs/lfs.rs kernel/src/fs/ephemeral.rs kernel/src/fs/scrub.rs kernel/src/fs/canary.rs kernel/src/net/mod.rs kernel/src/net/smol_stack.rs kernel/src/net/wireguard.rs kernel/src/net/wire_leak_probe.rs kernel/src/net/killswitch.rs kernel/src/net/identity.rs kernel/src/net/arti_tor.rs kernel/src/net/telemetry.rs kernel/src/net/acoustic_qr.rs boot/linker.ld $(TARGET_JSON) $(INTERRUPTS_OBJ)
 	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_stripped.elf
 
 $(KERNEL_PADDED): $(KERNEL_ELF64)
-	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=1680 2>/dev/null
+	dd if=/dev/zero of=$(KERNEL_PADDED) bs=512 count=1920 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_stripped.elf of=$(KERNEL_PADDED) conv=notrunc 2>/dev/null
 
 $(DISK_IMG): $(STAGE1_BIN) $(STAGE2_BIN) $(KERNEL_PADDED)
@@ -116,7 +116,7 @@ run-tpm: disk
 run-gui: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="-C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features gui-hold
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_gui.elf
-	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_padded.bin bs=512 count=1680 2>/dev/null
+	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_padded.bin bs=512 count=1920 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_gui.elf of=$(TARGET_DIR)/kernel_gui_padded.bin conv=notrunc 2>/dev/null
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(TARGET_DIR)/kernel_gui_padded.bin > $(TARGET_DIR)/disk_gui.img
 	$(QEMU) -vga std -drive format=raw,file=$(TARGET_DIR)/disk_gui.img -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04; rc=$$?; if [ $$rc -eq 33 ]; then exit 0; else exit $$rc; fi
@@ -124,7 +124,7 @@ run-gui: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 run-gui-classic: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features gui-hold,ui-classic
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_gui_classic.elf
-	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_classic.bin bs=512 count=1680 2>/dev/null
+	dd if=/dev/zero of=$(TARGET_DIR)/kernel_gui_classic.bin bs=512 count=1920 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_gui_classic.elf of=$(TARGET_DIR)/kernel_gui_classic.bin conv=notrunc 2>/dev/null
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(TARGET_DIR)/kernel_gui_classic.bin > $(TARGET_DIR)/disk_gui_classic.img
 	$(QEMU) -vga std -drive format=raw,file=$(TARGET_DIR)/disk_gui_classic.img -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04; rc=$$?; if [ $$rc -eq 33 ]; then exit 0; else exit $$rc; fi
@@ -174,7 +174,7 @@ test-gui: disk
 test-gui-classic: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 	CARGO_CFG_CURVE25519_DALEK_BACKEND=serial CARGO_HOME=$(CARGO_HOME) RUSTFLAGS="$(REMAP_FLAGS) -C relocation-model=static -C link-arg=-no-pie -C link-arg=-Tboot/linker.ld -C link-arg=$(CURDIR)/$(INTERRUPTS_OBJ) --cfg curve25519_dalek_backend=\"serial\" --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg polyval_force_soft --cfg aes_force_soft" $(CARGO) build --target $(TARGET_JSON) -Zbuild-std=core,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features ui-classic
 	$(OBJCOPY) --strip-all $(KERNEL_ELF64) $(TARGET_DIR)/hunt_kernel_classic.elf
-	dd if=/dev/zero of=$(TARGET_DIR)/kernel_classic_padded.bin bs=512 count=1680 2>/dev/null
+	dd if=/dev/zero of=$(TARGET_DIR)/kernel_classic_padded.bin bs=512 count=1920 2>/dev/null
 	dd if=$(TARGET_DIR)/hunt_kernel_classic.elf of=$(TARGET_DIR)/kernel_classic_padded.bin conv=notrunc 2>/dev/null
 	cat $(STAGE1_BIN) $(STAGE2_BIN) $(TARGET_DIR)/kernel_classic_padded.bin > $(TARGET_DIR)/disk_classic.img
 	$(QEMU) -vga std -drive format=raw,file=$(TARGET_DIR)/disk_classic.img -serial stdio -display none -device isa-debug-exit,iobase=0xf4,iosize=0x04 > $(TARGET_DIR)/gui_classic.log 2>&1; rc=$$?; if [ $$rc -ne 33 ]; then cat $(TARGET_DIR)/gui_classic.log; exit $$rc; fi
@@ -184,6 +184,14 @@ test-gui-classic: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ)
 test-display: $(STAGE1_BIN) $(STAGE2_BIN) $(USER_HAPP) $(INTERRUPTS_OBJ) disk
 	@chmod +x tests/test_display_screendump.sh
 	@./tests/test_display_screendump.sh
+
+test-argb: disk
+	@chmod +x tests/test_argb_renderer.sh
+	@./tests/test_argb_renderer.sh
+
+test-assets: disk
+	@chmod +x tests/test_assets.sh
+	@./tests/test_assets.sh
 
 test-huntdoc: disk
 	@chmod +x tests/test_huntdoc.sh
@@ -227,6 +235,10 @@ test-sec-regression: disk
 test-deferred: disk
 	@chmod +x tests/test_deferred_features.sh
 	@./tests/test_deferred_features.sh
+
+test-ui2: disk
+	@chmod +x tests/test_ui2_rules.sh
+	@./tests/test_ui2_rules.sh
 
 test-unit: disk
 	@chmod +x tests/test_unit_and_stress.sh
@@ -282,7 +294,7 @@ test-release: sign-release
 
 test: test-step0
 
-test-all: test-step0 test-step1 test-capability test-sec-regression test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-huntdoc test-manual test-wm test-parity test-input test-features test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-sec-regression test-drivers test-crypto test-fs test-net test-leak test-gui test-gui-classic test-display test-argb test-assets test-huntdoc test-manual test-wm test-parity test-input test-features test-ui2 test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
 	rm -rf $(TARGET_DIR) userland/hello_app/target userland/anomaly_service/target userland/compositor_svc/target

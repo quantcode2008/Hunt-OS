@@ -7,6 +7,19 @@
 
 #[path = "../../kernel/src/gui/font.rs"]
 pub mod font;
+pub mod gui {
+    pub use crate::{argb, assets, assets_manifest, font, png_dec, ttf_font};
+}
+#[path = "../../kernel/src/gui/argb.rs"]
+pub mod argb;
+#[path = "../../kernel/src/gui/png_dec.rs"]
+pub mod png_dec;
+#[path = "../../kernel/src/gui/ttf_font.rs"]
+pub mod ttf_font;
+#[path = "../../kernel/src/gui/assets_manifest.rs"]
+pub mod assets_manifest;
+#[path = "../../kernel/src/gui/assets.rs"]
+pub mod assets;
 #[path = "../../kernel/src/gui/text_cell.rs"]
 pub mod text_cell;
 #[path = "../../kernel/src/gui/huntdoc.rs"]
@@ -759,5 +772,391 @@ mod tests {
 
         // 3. ELF bounds reject segment outside 2 MiB user arena [0x800000..0xA00000)
         assert!(validate_ring3_elf_bounds(&fake).is_err());
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    fn host_sse2_blitter() -> crate::argb::ArgbBlitter {
+        use std::arch::x86_64::*;
+
+        fn copy_span(dst: &mut [u32], src: &[u32]) {
+            let n = dst.len().min(src.len());
+            let mut i = 0usize;
+            unsafe {
+                while i + 4 <= n {
+                    let v = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+                    _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, v);
+                    i += 4;
+                }
+            }
+            if i < n {
+                dst[i..n].copy_from_slice(&src[i..n]);
+            }
+        }
+
+        fn fill_span(dst: &mut [u32], argb: u32) {
+            let n = dst.len();
+            let mut i = 0usize;
+            unsafe {
+                let v = _mm_set1_epi32(argb as i32);
+                while i + 4 <= n {
+                    _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, v);
+                    i += 4;
+                }
+            }
+            for px in &mut dst[i..] {
+                *px = argb;
+            }
+        }
+
+        fn blend_span(dst: &mut [u32], src: &[u32]) {
+            let n = dst.len().min(src.len());
+            let mut i = 0usize;
+            unsafe {
+                let zero = _mm_setzero_si128();
+                let c255 = _mm_set1_epi16(255);
+                let round128 = _mm_set1_epi16(128);
+                let alpha_ff = _mm_set1_epi32(0xFF00_0000u32 as i32);
+                while i + 4 <= n {
+                    let s = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+                    let d = _mm_loadu_si128(dst.as_mut_ptr().add(i) as *mut __m128i);
+
+                    let s_lo = _mm_unpacklo_epi8(s, zero);
+                    let d_lo = _mm_unpacklo_epi8(d, zero);
+                    let a_lo = _mm_shufflehi_epi16::<0xFF>(_mm_shufflelo_epi16::<0xFF>(s_lo));
+                    let inv_lo = _mm_sub_epi16(c255, a_lo);
+                    let t_lo = _mm_adds_epu16(
+                        _mm_adds_epu16(_mm_mullo_epi16(s_lo, a_lo), _mm_mullo_epi16(d_lo, inv_lo)),
+                        round128,
+                    );
+                    let out_lo = _mm_srli_epi16::<8>(_mm_adds_epu16(t_lo, _mm_srli_epi16::<8>(t_lo)));
+
+                    let s_hi = _mm_unpackhi_epi8(s, zero);
+                    let d_hi = _mm_unpackhi_epi8(d, zero);
+                    let a_hi = _mm_shufflehi_epi16::<0xFF>(_mm_shufflelo_epi16::<0xFF>(s_hi));
+                    let inv_hi = _mm_sub_epi16(c255, a_hi);
+                    let t_hi = _mm_adds_epu16(
+                        _mm_adds_epu16(_mm_mullo_epi16(s_hi, a_hi), _mm_mullo_epi16(d_hi, inv_hi)),
+                        round128,
+                    );
+                    let out_hi = _mm_srli_epi16::<8>(_mm_adds_epu16(t_hi, _mm_srli_epi16::<8>(t_hi)));
+
+                    let packed = _mm_or_si128(_mm_packus_epi16(out_lo, out_hi), alpha_ff);
+                    _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, packed);
+                    i += 4;
+                }
+            }
+            for k in i..n {
+                dst[k] = crate::argb::blend_pixel_exact(dst[k], src[k]);
+            }
+        }
+
+        fn fill_blend_span(dst: &mut [u32], argb: u32) {
+            let a = (argb >> 24) & 0xFF;
+            if a == 0 {
+                return;
+            }
+            if a == 255 {
+                fill_span(dst, argb);
+                return;
+            }
+            let n = dst.len();
+            let mut i = 0usize;
+            unsafe {
+                let zero = _mm_setzero_si128();
+                let c255 = _mm_set1_epi16(255);
+                let round128 = _mm_set1_epi16(128);
+                let alpha_ff = _mm_set1_epi32(0xFF00_0000u32 as i32);
+                let s_vec = _mm_unpacklo_epi8(_mm_set1_epi32(argb as i32), zero);
+                let a_vec = _mm_shufflehi_epi16::<0xFF>(_mm_shufflelo_epi16::<0xFF>(s_vec));
+                let inv_a = _mm_sub_epi16(c255, a_vec);
+                let src_term = _mm_adds_epu16(_mm_mullo_epi16(s_vec, a_vec), round128);
+                while i + 4 <= n {
+                    let d = _mm_loadu_si128(dst.as_mut_ptr().add(i) as *mut __m128i);
+                    let d_lo = _mm_unpacklo_epi8(d, zero);
+                    let d_hi = _mm_unpackhi_epi8(d, zero);
+                    let t_lo = _mm_adds_epu16(_mm_mullo_epi16(d_lo, inv_a), src_term);
+                    let t_hi = _mm_adds_epu16(_mm_mullo_epi16(d_hi, inv_a), src_term);
+                    let out_lo = _mm_srli_epi16::<8>(_mm_adds_epu16(t_lo, _mm_srli_epi16::<8>(t_lo)));
+                    let out_hi = _mm_srli_epi16::<8>(_mm_adds_epu16(t_hi, _mm_srli_epi16::<8>(t_hi)));
+                    let packed = _mm_or_si128(_mm_packus_epi16(out_lo, out_hi), alpha_ff);
+                    _mm_storeu_si128(dst.as_mut_ptr().add(i) as *mut __m128i, packed);
+                    i += 4;
+                }
+            }
+            for px in &mut dst[i..] {
+                *px = crate::argb::blend_pixel_exact(*px, argb);
+            }
+        }
+
+        crate::argb::ArgbBlitter {
+            copy_span,
+            fill_span,
+            blend_span,
+            fill_blend_span,
+        }
+    }
+
+    #[cfg(any(not(target_arch = "x86_64"), miri))]
+    fn host_sse2_blitter() -> crate::argb::ArgbBlitter {
+        crate::argb::SCALAR_BLITTER
+    }
+
+    #[test]
+    fn argb_glass_golden_hash_and_cache_invariants() {
+        use crate::argb::{
+            hash_argb_rect, tokens, AdaptiveQualityController, ArgbRect, ArgbSurface, Fps60Pacer,
+            FramePacing, GlassBackdropCache, GlowSpriteAtlas, QualityTier, SCALAR_BLITTER,
+        };
+        #[cfg(not(miri))]
+        use crate::argb::{render_glass_scene, ArgbDamageTracker};
+
+        // 1. Verify SSE2 intrinsics match SCALAR_BLITTER across unaligned lengths 0..=29
+        let sse = host_sse2_blitter();
+        for len in 0..=29 {
+            let mut a = vec![0xFF18_2234u32; len];
+            let mut b = vec![0xFF18_2234u32; len];
+            let src: Vec<u32> = (0..len)
+                .map(|i| (((i as u32 * 37) & 0xFF) << 24) | 0x00C5_191B)
+                .collect();
+            (sse.blend_span)(&mut a, &src);
+            (SCALAR_BLITTER.blend_span)(&mut b, &src);
+            assert_eq!(a, b, "SSE2 blend mismatch at len={len}");
+
+            let mut c = vec![0xFF0E_141Fu32; len];
+            let mut d = vec![0xFF0E_141Fu32; len];
+            (sse.fill_blend_span)(&mut c, 0x8AC5_191B);
+            (SCALAR_BLITTER.fill_blend_span)(&mut d, 0x8AC5_191B);
+            assert_eq!(c, d, "SSE2 fill_blend mismatch at len={len}");
+        }
+
+        // 2. 5-primitive golden screenshot hash (640x480 native) + cached Glass + adaptive quality
+        #[cfg(miri)]
+        {
+            let mut back = vec![0xFF05_0507u32; 48 * 48];
+            let mut wp = vec![0u32; 48 * 48];
+            let mut cache = vec![0u32; 48 * 48];
+            let glow = GlowSpriteAtlas::new(tokens::GLOW_CRIMSON_RGB, 96);
+            let mut bd_cache = GlassBackdropCache::new();
+            let panels = [ArgbRect::new(4, 4, 36, 36)];
+            assert!(bd_cache.ensure_wallpaper(&mut wp, 48, 48, 1));
+            assert!(bd_cache.ensure_cached(&wp, &mut cache, 48, 48, 1, 1, &panels));
+            assert!(!bd_cache.ensure_cached(&wp, &mut cache, 48, 48, 1, 1, &panels));
+            assert_eq!(bd_cache.blur_rebuilds, 1);
+            let mut surf = ArgbSurface::new(&mut back, 48, 48, 48, 0, sse);
+            let full = ArgbRect::new(0, 0, 48, 48);
+            surf.draw_precomputed_glow(panels[0], full, &glow);
+            surf.fill_rounded_rect_aa(panels[0], 6, full, tokens::PANEL_GLASS_FILL);
+            surf.draw_rounded_border_1px(panels[0], 6, full, tokens::BORDER_CRIMSON);
+            surf.draw_text_8x8(8, 12, "OK", full, tokens::TEXT_PRIMARY);
+            assert_ne!(hash_argb_rect(surf.pixels, 48, full), 0);
+            let mut pacer = Fps60Pacer::new();
+            assert_eq!(pacer.should_render(0), FramePacing::Render);
+            pacer.commit(0);
+            assert_eq!(pacer.should_render(12_000), FramePacing::Throttled60Fps);
+            let mut aq = AdaptiveQualityController::new();
+            assert_eq!(aq.record_frame_us(19_200), QualityTier::FlatFallback);
+        }
+
+        #[cfg(not(miri))]
+        {
+            let mut back = vec![0xFF05_0507u32; 640 * 480];
+            let mut wp = vec![0u32; 640 * 480];
+            let mut cache = vec![0u32; 640 * 480];
+            let glow = GlowSpriteAtlas::new(tokens::GLOW_CRIMSON_RGB, 96);
+            let mut bd_cache = GlassBackdropCache::new();
+            let mut dmg = ArgbDamageTracker::new();
+            dmg.mark_full(640, 480);
+
+            let mut surf = ArgbSurface::new(&mut back, 640, 480, 640, 24, sse);
+            let rebuilt0 = render_glass_scene(
+                &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, QualityTier::GlassFull, dmg.as_slice(),
+            );
+            assert!(rebuilt0);
+            assert_eq!(bd_cache.wallpaper_rebuilds, 1);
+            assert_eq!(bd_cache.blur_rebuilds, 1);
+
+            let h_glass = hash_argb_rect(surf.pixels, 640, ArgbRect::new(0, 24, 640, 456));
+            assert_eq!(h_glass, 0xc365_d344_2665_7af2, "5-primitive Glass golden hash mismatch!");
+
+            for _ in 0..8 {
+                assert!(!render_glass_scene(
+                    &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, QualityTier::GlassFull, dmg.as_slice(),
+                ));
+            }
+            assert_eq!(bd_cache.blur_rebuilds, 1);
+            assert_eq!(bd_cache.wallpaper_rebuilds, 1);
+
+            assert!(render_glass_scene(
+                &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 2, QualityTier::GlassFull, dmg.as_slice(),
+            ));
+            assert_eq!(bd_cache.wallpaper_rebuilds, 1);
+            assert_eq!(bd_cache.blur_rebuilds, 2);
+
+            let mut pacer = Fps60Pacer::new();
+            assert_eq!(pacer.should_render(0), FramePacing::Render);
+            pacer.commit(0);
+            assert_eq!(pacer.should_render(12_000), FramePacing::Throttled60Fps);
+            assert_eq!(pacer.should_render(16_700), FramePacing::Render);
+
+            let mut aq = AdaptiveQualityController::new();
+            assert_eq!(aq.record_frame_us(19_200), QualityTier::FlatFallback);
+            render_glass_scene(
+                &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, aq.tier, dmg.as_slice(),
+            );
+            let h_flat = hash_argb_rect(surf.pixels, 640, ArgbRect::new(0, 24, 640, 456));
+            assert_eq!(h_flat, 0xaca9_c77b_1d03_ec95);
+            assert_ne!(h_flat, h_glass);
+        }
+    }
+
+    #[cfg(all(not(miri), not(debug_assertions)))]
+    #[test]
+    fn argb_glass_native_gop_benchmarks() {
+        use std::time::Instant;
+        use crate::argb::{
+            render_glass_scene, tokens, ArgbRect, ArgbSurface, GlassBackdropCache, GlowSpriteAtlas,
+            QualityTier,
+        };
+
+        let blitter = host_sse2_blitter();
+        let glow = GlowSpriteAtlas::new(tokens::GLOW_CRIMSON_RGB, 96);
+
+        // Benchmark both native GOP 1920x1080 (Full HD) & 1024x768
+        for &(w, h) in &[(1024usize, 768usize), (1920usize, 1080usize)] {
+            let mut back = vec![0xFF05_0507u32; w * h];
+            let mut wp = vec![0u32; w * h];
+            let mut cache = vec![0u32; w * h];
+            let mut bd_cache = GlassBackdropCache::new();
+            let full = [ArgbRect::new(0, 24, w as i32, (h - 24) as i32)];
+            let damage = [ArgbRect::new(58, 70, 176, 28)];
+            let mut surf = ArgbSurface::new(&mut back, w, h, w, 24, blitter);
+
+            // Warm & populate once-blurred backdrop cache
+            render_glass_scene(
+                &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, QualityTier::GlassFull, &full,
+            );
+
+            let iters = 20u32;
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                std::hint::black_box(render_glass_scene(
+                    &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, QualityTier::GlassFull, &full,
+                ));
+            }
+            let full_ms = (t0.elapsed().as_secs_f64() * 1000.0) / (iters as f64);
+
+            let dmg_iters = 200u32;
+            let t1 = Instant::now();
+            for _ in 0..dmg_iters {
+                std::hint::black_box(render_glass_scene(
+                    &mut surf, &mut bd_cache, &mut wp, &mut cache, &glow, 1, 1, QualityTier::GlassFull, &damage,
+                ));
+            }
+            let dmg_ms = (t1.elapsed().as_secs_f64() * 1000.0) / (dmg_iters as f64);
+
+            eprintln!(
+                "[ARGB-BENCH] {}x{}: full_redraw={:.3} ms (limit <8.0 ms) | damage_redraw={:.4} ms (limit <2.0 ms) | blur_rebuilds={}",
+                w, h, full_ms, dmg_ms, bd_cache.blur_rebuilds
+            );
+            assert_eq!(bd_cache.blur_rebuilds, 1, "blur cache rebuilt during steady benchmark frames");
+            assert!(full_ms < 8.0, "{w}x{h} full redraw exceeded 8 ms: {full_ms:.3} ms");
+            assert!(dmg_ms < 2.0, "{w}x{h} damage redraw exceeded 2 ms: {dmg_ms:.4} ms");
+        }
+    }
+
+    #[test]
+    fn ui2_assets_fonts_png_atlas_and_placeholders() {
+        use crate::argb::{hash_argb_rect, ArgbRect, ArgbSurface};
+        use crate::assets::{draw_fox_vector_emblem, parse_bundled_fonts, render_font_text, HuntAssetStore};
+        use crate::assets_manifest::{
+            ASSET_BUDGET_BYTES, ATLAS_SIZES, SPEC_ICON_COUNT, SPEC_ICON_NAMES,
+            TOTAL_EMBEDDED_ASSET_BYTES, TOTAL_REPO_ASSET_BYTES,
+        };
+        use crate::ttf_font::{FontRole, GlyphCache};
+
+        // 1. Asset budget strictly < 8 MiB
+        assert!(TOTAL_EMBEDDED_ASSET_BYTES < ASSET_BUDGET_BYTES);
+        assert!(TOTAL_REPO_ASSET_BYTES < ASSET_BUDGET_BYTES);
+        assert_eq!(SPEC_ICON_COUNT, 42);
+
+        // 2. Parse both bundled open-licensed SIL OFL 1.1 TTF fonts (Sans + Mono)
+        let (sans, mono) = parse_bundled_fonts();
+        assert!(sans.is_some() && mono.is_some());
+
+        let sse = host_sse2_blitter();
+        #[cfg(miri)]
+        {
+            let mut back = vec![0xFF05_0507u32; 64 * 64];
+            let mut pool = vec![0u8; 8 * 1024];
+            let mut gcache = GlyphCache::new();
+            let mut surf = ArgbSurface::new(&mut back, 64, 64, 64, 0, sse);
+            let clip = ArgbRect::new(0, 0, 64, 64);
+            assert!(render_font_text(&mut surf, FontRole::UiSans, sans.as_ref(), mono.as_ref(), &mut gcache, &mut pool, 2, 24, 14, "AA", clip, 0xFFF4_F4F5));
+            assert!(gcache.cache_hits >= 1);
+            assert!(render_font_text(&mut surf, FontRole::TerminalMono, sans.as_ref(), mono.as_ref(), &mut gcache, &mut pool, 2, 44, 12, "$ \u{2603}", clip, 0xFF4A_DE80));
+            assert!(gcache.missing_glyph_fallbacks >= 1);
+            let mut store = HuntAssetStore::new();
+            assert!(!store.draw_icon_by_name(&mut surf, &[], "missing_icon", 24, 8, 8, clip));
+            assert_eq!(store.missing_fallbacks, 1);
+            draw_fox_vector_emblem(&mut surf, 4, 4, 32, clip);
+            assert_ne!(hash_argb_rect(surf.pixels, 64, clip), 0);
+        }
+
+        #[cfg(not(miri))]
+        {
+            let mut back = vec![0xFF05_0507u32; 320 * 240];
+            let mut png_scratch = vec![0u8; 768 * 1024];
+            let mut atlas_argb = vec![0u32; 262_144];
+            let mut temp_wall = vec![0u32; 960 * 540];
+            let mut wall_scaled = vec![0u32; 320 * 240];
+            let mut pool = vec![0u8; 128 * 1024];
+
+            let mut store = HuntAssetStore::new();
+            store.init_assets(&mut png_scratch, &mut atlas_argb, &mut wall_scaled, 320, 240, &mut temp_wall);
+            assert!(store.atlas_ready, "pre-rasterized SVG icon atlas PNG failed to decode");
+            assert!(store.wallpaper_ready, "embedded Tokyo wallpaper PNG failed to decode");
+
+            // Corrupt PNG triggers placeholder fallback safely without crash
+            let mut bad_store = HuntAssetStore::new();
+            let mut bad_wall = vec![0u32; 64 * 64];
+            bad_store.init_wallpaper_from_png(b"BAD_PNG_HEADER", &mut png_scratch, &mut temp_wall, &mut bad_wall, 64, 64);
+            assert!(!bad_store.wallpaper_ready);
+            assert_eq!(bad_store.missing_fallbacks, 1);
+            assert_ne!(bad_wall[0], 0);
+
+            // Glyph cache + Sans + Mono rendering + missing glyph placeholder
+            let mut surf = ArgbSurface::new(&mut back, 320, 240, 320, 0, sse);
+            let clip = ArgbRect::new(0, 0, 320, 240);
+            let mut gcache = GlyphCache::new();
+            assert!(render_font_text(&mut surf, FontRole::UiSans, sans.as_ref(), mono.as_ref(), &mut gcache, &mut pool, 12, 32, 16, "Hunt-OS Glass UI", clip, 0xFFF4_F4F5));
+            assert!(render_font_text(&mut surf, FontRole::TerminalMono, sans.as_ref(), mono.as_ref(), &mut gcache, &mut pool, 12, 58, 14, "hunt@anon-tor:~$ _", clip, 0xFF4A_DE80));
+            assert!(render_font_text(&mut surf, FontRole::UiSans, sans.as_ref(), mono.as_ref(), &mut gcache, &mut pool, 12, 84, 16, "Hunt \u{2603}", clip, 0xFFF4_F4F5));
+            assert!(gcache.cache_hits > 0 && gcache.missing_glyph_fallbacks > 0);
+
+            // Every single icon in spec (42 icons x 4 sizes 16/24/32/48) renders non-empty red/white pixels
+            let mut rendered_count = 0usize;
+            for &name in &SPEC_ICON_NAMES {
+                for &sz in &ATLAS_SIZES {
+                    let bx = ArgbRect::new(16, 100, sz as i32, sz as i32);
+                    surf.fill_rect_clipped(bx, clip, 0xFF00_0000);
+                    assert!(store.draw_icon_by_name(&mut surf, &atlas_argb, name, sz, 16, 100, clip));
+                    assert_ne!(hash_argb_rect(surf.pixels, 320, bx), 0xFF00_0000u64);
+                    rendered_count += 1;
+                }
+            }
+            assert_eq!(rendered_count, 42 * 4);
+
+            // Fox vector crest renders non-empty
+            let fox_box = ArgbRect::new(100, 100, 48, 48);
+            surf.fill_rect_clipped(fox_box, clip, 0xFF00_0000);
+            draw_fox_vector_emblem(&mut surf, 100, 100, 48, clip);
+            let fox_has_red = surf.pixels.iter().any(|&p| ((p >> 16) & 0xFF) > 150 && ((p >> 8) & 0xFF) < 80);
+            assert!(fox_has_red);
+
+            // Missing icon name and unsupported size render placeholder instead of crashing
+            assert!(!store.draw_icon_by_name(&mut surf, &atlas_argb, "missing_spec_icon", 32, 180, 100, clip));
+            assert!(!store.draw_icon_by_name(&mut surf, &atlas_argb, "home", 96, 180, 150, clip));
+            assert_eq!(store.missing_fallbacks, 2);
+        }
     }
 }

@@ -9,12 +9,12 @@ All official Hunt OS release builds are **bit-identical** across clean independe
 Observed across two independent clean builds (`make clean && make iso`) on `nightly-2024-11-01` (`x86_64-hunt.json` + `--remap-path-prefix`):
 
 ```text
-8852f1bbdbafcbfd593fb2c785700fbdde6b793afb2eb653b3fdfd5f9ced08b2  anomaly_service.happ
-087e6f5705ddcb742c3c73a8beab93d1f50f157065b9fdbc6b582748bb0db06e  compositor_svc.happ
-1d246f4272d406d88e636e180ba6318dafba30d1c3667feb67be831faad9560c  hello_app.happ
-54564d4b3bdd7bbb837b9abe123870c8affd97fb06b62fe9cbca39429d5bbca9  hunt-os-base-no-tor.iso
-747b09952c76aea22dc25d22afa5b76995dbc59d4a6f48a2a2c55b6782be8c5d  hunt-os-usb-raw.img
-4744b9473acb4c86a19d419dcbc0d6691e62e4bff44d2282d9341dee8f9c2dec  hunt_kernel_stripped.elf
+7cfa3745be39d871f3a262f184cfa27f4ba8ca748f791540f28a2e958e5b04b5  anomaly_service.happ
+759337864fa8547a29681c6115e803729ddea501c052b89cb66407ad68b2cbc7  compositor_svc.happ
+739271ee38acbc9e53c50b809e29e6c84971b203eba1665147d001f7d0d2fbb2  hello_app.happ
+1d42b1999aeb813b62a58467214f3115c666f8288fcb2131626fa6052ce6b3f1  hunt-os-base-no-tor.iso
+65e005acefad7b17e95285549551e3ef4d7fd20d55b86ab4fd37061a9d57134a  hunt-os-usb-raw.img
+d710c1ca28ff19b80eafd8ca19e550496c9e3c50d0b8ac1e220a78e34e42e6cc  hunt_kernel_stripped.elf
 ```
 
 ### Signed Release Key Scope

@@ -53,10 +53,12 @@ pub extern "C" fn _start() -> ! {
         print("[USER-RING3] libc-lite malloc(64) verified\n");
     }
 
-    // Limited-capability check: requesting Camera (sensor_id=1) MUST be denied by kernel!
+    // Limited-capability check: requesting Camera (1) & Mic (2) MUST be denied cleanly!
     let cam_res = hunt_request_sensor(1);
-    if cam_res < 0 {
+    let mic_res = hunt_request_sensor(2);
+    if cam_res < 0 && mic_res < 0 {
         print("[USER-RING3] Camera access properly DENIED (EACCES)\n");
+        print("[USER-RING3] Microphone access properly DENIED (EACCES)\n");
         let mut kbuf = [0u8; 8];
         let klen = hunt_read_key(kbuf.as_mut_ptr(), kbuf.len());
         if klen > 0 && kbuf[0] != 0 {

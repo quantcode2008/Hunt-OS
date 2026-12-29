@@ -6,15 +6,25 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
 ESP_IMG="target/uefi_esp.img"
-OVMF_BIOS="/usr/share/ovmf/OVMF.fd"
+OVMF_BIOS=""
+for candidate in \
+    /usr/share/ovmf/OVMF.fd \
+    /usr/share/OVMF/OVMF_CODE_4M.fd \
+    /usr/share/OVMF/OVMF_CODE.fd \
+    /usr/share/qemu/OVMF.fd; do
+    if [[ -f "${candidate}" ]]; then
+        OVMF_BIOS="${candidate}"
+        break
+    fi
+done
 
 if [[ ! -f "${ESP_IMG}" ]]; then
     echo "ERROR: UEFI ESP image ${ESP_IMG} not found. Run 'make uefi' first."
     exit 1
 fi
 
-if [[ ! -f "${OVMF_BIOS}" ]]; then
-    echo "ERROR: OVMF firmware not found at ${OVMF_BIOS}."
+if [[ -z "${OVMF_BIOS}" || ! -f "${OVMF_BIOS}" ]]; then
+    echo "ERROR: OVMF firmware not found in /usr/share/ovmf or /usr/share/OVMF."
     exit 1
 fi
 

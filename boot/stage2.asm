@@ -97,7 +97,7 @@ enable_unreal_mode:
     ret
 
 ; ----------------------------------------------------------------------------
-; Load Kernel ELF (1680 sectors = 840 KB) from disk starting at LBA 33
+; Load Kernel ELF (1920 sectors = 960 KB) from disk starting at LBA 33
 ; Supports INT 13h Extensions (AH=42h) and falls back cleanly to CHS (AH=08h/02h)
 ; for El Torito Hard Disk Emulation ISOs and legacy BIOS/CSM hardware.
 ; ----------------------------------------------------------------------------
@@ -134,8 +134,8 @@ load_kernel_from_disk:
     cmp bx, 0xAA55
     jne .chs_init
 
-    ; Fast LBA path: 56 chunks * 30 sectors = 1680 sectors
-    mov word [chunk_counter], 56
+    ; Fast LBA path: 64 chunks * 30 sectors = 1920 sectors
+    mov word [chunk_counter], 64
     mov word [dap_kernel.segment], 0x1000
     mov dword [dap_kernel.lba], 33
     mov dword [dap_kernel.lba + 4], 0
@@ -182,7 +182,7 @@ load_kernel_from_disk:
 
 .chs_start:
     mov word [chs_lba], 33
-    mov word [chs_rem], 1680
+    mov word [chs_rem], 1920
 
 .chs_loop:
     mov ax, [chs_lba]
@@ -251,7 +251,7 @@ chunk_counter:    dw 0
 chs_spt:          dw 63
 chs_heads:        dw 16
 chs_lba:          dw 33
-chs_rem:          dw 1680
+chs_rem:          dw 1920
 kernel_dest_phys: dd 0x400000
 
 align 4
@@ -434,7 +434,7 @@ protected_mode_entry:
     mov cr3, eax
 
     mov eax, cr4
-    or eax, 1 << 5              ; CR4.PAE = 1
+    or eax, (1 << 5) | (1 << 9) | (1 << 10) ; CR4.PAE = 1, OSFXSR = 1, OSXMMEXCPT = 1
     mov cr4, eax
 
     mov ecx, 0xC0000080         ; IA32_EFER
@@ -443,7 +443,8 @@ protected_mode_entry:
     wrmsr
 
     mov eax, cr0
-    or eax, (1 << 31) | 1       ; CR0.PG = 1, CR0.PE = 1
+    and eax, ~(1 << 2)          ; CR0.EM = 0 (enable SSE/FPU hardware)
+    or eax, (1 << 31) | (1 << 1) | 1 ; CR0.PG = 1, CR0.MP = 1, CR0.PE = 1
     mov cr0, eax
 
     ; Far jump to 64-bit code segment (0x08)
@@ -478,7 +479,7 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 819200          ; kernel_size (800 KB)
+    mov qword [0x5030], 983040          ; Default max kernel_size before dynamic PT_LOAD scan
 
     ; ------------------------------------------------------------------------
     ; Parse ELF64 Binary loaded at physical 0x400000
@@ -504,6 +505,8 @@ long_mode_entry:
     ; RDX = e_phentsize (offset 0x36, 2 bytes)
     movzx rdx, word [0x400036]
 
+    xor r11, r11                ; Track highest (p_paddr + p_filesz - 0x100000)
+
 .ph_loop:
     test rcx, rcx
     jz .ph_done
@@ -524,6 +527,15 @@ long_mode_entry:
 
     ; R10 = p_memsz (offset 0x28)
     mov r10, [rbx + 0x28]
+
+    ; Update exact loaded file end relative to 0x100000
+    mov rax, rdi
+    add rax, r9
+    sub rax, 0x100000
+    cmp rax, r11
+    jbe .len_ok
+    mov r11, rax
+.len_ok:
 
     ; Copy p_filesz bytes from RSI to RDI
     push rcx
@@ -546,6 +558,10 @@ long_mode_entry:
     jmp .ph_loop
 
 .ph_done:
+    test r11, r11
+    jz .keep_ksize
+    mov [0x5030], r11
+.keep_ksize:
     mov rsi, msg_elf_ok
     call print_serial_64
 

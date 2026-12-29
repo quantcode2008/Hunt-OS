@@ -56,6 +56,9 @@ jobs:
             dosfstools \
             binutils \
             python3-cryptography \
+            python3-pil \
+            python3-fonttools \
+            fonts-liberation \
             tshark
 
       - name: Install Rust Nightly (pinned 2024-11-01)

@@ -39,6 +39,7 @@ for marker in \
     "[USER-RING3] hello_app started via libc-lite _start (CPL=3)" \
     "[USER-RING3] libc-lite malloc(64) verified" \
     "[USER-RING3] Camera access properly DENIED (EACCES)" \
+    "[USER-RING3] Microphone access properly DENIED (EACCES)" \
     "[LIBC-LITE] Ring 3 hello_app ran in CPL=3 via syscall/sysretq & exited 0 PASSED" \
     "[SHELL] Tab completion ('dis' -> 'disasm') PASSED" \
     "[SHELL] History, Pipes, Job Control, ANSI Colors & Scripting PASSED" \

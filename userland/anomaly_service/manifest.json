@@ -1,0 +1,13 @@
+{
+  "name": "anomaly_detector_svc",
+  "version": "1.0.0",
+  "ring": 3,
+  "icon": "SPRITE_WARN_16X16",
+  "net_policy": 0,
+  "max_mem_pages": 512,
+  "capabilities": [
+    { "type": "Endpoint", "rights": ["READ"] }
+  ],
+  "smoke_test": "just test-deferred",
+  "capability_denial_test": "SYS_SENSOR_OPEN(1|2) EACCES & unfocused SYS_READ_KEY EACCES"
+}

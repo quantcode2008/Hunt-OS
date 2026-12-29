@@ -298,17 +298,28 @@ fn render_desktop_cells(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
         if qs_focused { 6 } else { frame_fg },
         2,
     );
+    let wifi_avail = (snap.flags & 0x80) != 0;
     let wifi_on = (snap.flags & 0x01) != 0;
-    let bt_on = (snap.flags & 0x02) != 0;
     let vpn_on = (snap.flags & 0x04) != 0;
     let tor_on = (snap.flags & 0x08) != 0;
     let sas_on = (snap.flags & 0x10) != 0;
+    let flat_fills = (snap.flags & 0x40) != 0;
 
     let qs_items: [(&str, &str, u8); 7] = [
-        ("● Wi-Fi", if wifi_on { " SIM " } else { " OFF " }, if wifi_on { 9 } else { 3 }),
-        ("● BT   ", if bt_on { " ON  " } else { " OFF " }, if bt_on { 9 } else { 3 }),
-        ("● WG   ", if vpn_on { " UP  " } else { "DROP " }, if vpn_on { 9 } else { 7 }),
-        ("● Tor  ", if tor_on { "ISOL " } else { "DROP " }, if tor_on { 9 } else { 7 }),
+        (
+            "● Wi-Fi",
+            if !wifi_avail {
+                "Not available"
+            } else if wifi_on {
+                "FW:ON"
+            } else {
+                "OFF  "
+            },
+            if !wifi_avail { 3 } else if wifi_on { 9 } else { 3 },
+        ),
+        ("● BT   ", "Not available", 3),
+        ("● WG   ", if vpn_on { "GATE " } else { "DROP " }, if vpn_on { 9 } else { 7 }),
+        ("● Tor  ", if tor_on { "GATE " } else { "DROP " }, if tor_on { 9 } else { 7 }),
         ("▶ Pers ", pname, 13),
         ("● Cam  ", "LOCK ", 7),
         ("● Mic  ", "LOCK ", 7),
@@ -317,7 +328,8 @@ fn render_desktop_cells(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
         let r = qy0 + 3 + i * 3;
         if r < qy0 + qh - 2 {
             cells.put_str(qx0 + 2, r, lbl, 5, 2);
-            cells.put_str(qx0 + 19, r, st, 6, bg);
+            let st_col = qx0 + qw.saturating_sub(st.len() + 2);
+            cells.put_str(st_col.max(qx0 + 11), r, st, 6, bg);
         }
     }
     cells.put_str(
@@ -353,11 +365,27 @@ fn render_desktop_cells(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
         1,
     );
 
+    // Adaptive Quality: blur/glow halo around focused pane when <= 16ms; dropped to flat fills when > 16ms
+    let foc_rect = panes[(snap.focused_pane as usize).min(2)];
+    if !flat_fills {
+        let gx1 = (foc_rect.col as usize + foc_rect.w as usize).min(79);
+        let gy_start = foc_rect.row as usize + 1;
+        let gy_end = (foc_rect.row as usize + foc_rect.h as usize).min(58);
+        for gr in gy_start..gy_end {
+            cells.set_cell(gx1, gr, '▒', frame_fg, 0);
+        }
+        cells.set_cell(foc_rect.col as usize + 1, foc_rect.row as usize, '░', 14, 2);
+    }
+
     // Bottom F-Key Strip (row 59)
     cells.put_str(
         1,
         59,
-        "[F1]Help  [F2]Quick  [F3]Persona  [F4]Why  [F5]Run  [F6]Cycle  [640x480x16]",
+        if flat_fills {
+            "[F1]Help [F2]QS [F3]Pers [F4]Why [F5]Run [F6]Win [C-A-F1]Con [FLAT]"
+        } else {
+            "[F1]Help [F2]QS [F3]Pers [F4]Why [F5]Run [F6]Win [C-A-F1]Con [GLOW]"
+        },
         frame_fg,
         0,
     );
@@ -369,6 +397,14 @@ fn render_desktop_cells(snap: &GuiRenderSnapshot, cells: &mut TextCellSurface) -
     let base = snap.surface_base as *mut u8;
 
     let _ = cells.flush_to_4bpp(|x, y, c| put_4bpp_px(base, stride, min_y, w, h, x, y, c), min_y);
+    if !flat_fills {
+        // Soft pixel glow border pass over focused header bar (dropped cleanly when >16ms triggers flat_fills)
+        let hx = (foc_rect.col as usize) * 8 + 8;
+        let hy = (foc_rect.row as usize) * 8;
+        for px in (hx..hx.saturating_add(48)).step_by(2) {
+            put_4bpp_px(base, stride, min_y, w, h, px, hy.saturating_sub(1), 14);
+        }
+    }
     draw_shield(
         base,
         stride,

@@ -19,6 +19,7 @@ pub enum WmInputEvent {
     SasArmed,
     FocusChanged(PaneId),
     LayoutToggled,
+    PixelConsoleToggle,    // Ctrl+Alt+F1
     ShortcutHelp,          // F1
     ShortcutQuickSettings, // F2
     ShortcutPersona,       // F3
@@ -154,6 +155,10 @@ impl TrustedInputState {
             0x51 if was_ext => {
                 let _ = wm.scroll_pane(wm.focused, 3);
                 return Ok(WmInputEvent::ScrollDelta(3));
+            }
+            0x3B if !was_ext && self.ctrl_held && self.alt_held => {
+                serial_print("[PIXEL-CONSOLE] Ctrl+Alt+F1 Pixel Console toggle triggered\n")?;
+                return Ok(WmInputEvent::PixelConsoleToggle);
             }
             0x3B if !was_ext => return Ok(WmInputEvent::ShortcutHelp),          // F1
             0x3C if !was_ext => {

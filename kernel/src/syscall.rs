@@ -12,6 +12,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::capability::{rights, CNode, Capability, CapabilityType};
+use crate::gui::argb::{ArgbBlitter, ArgbRect};
 use crate::gui::display::{
     DamageRect, BACK_SURFACE_PHYS, FRONT_SURFACE_PHYS, LOGICAL_H, LOGICAL_STRIDE, LOGICAL_W,
     MAX_DAMAGE_RECTS, SURFACE_BYTES, TRUSTED_BAR_PX,
@@ -186,6 +187,9 @@ pub const APP_STDOUT_CAP: usize = 2048;
 extern "C" {
     fn syscall_entry_asm();
     fn hunt_enter_usermode_trampoline(entry_rip: u64, user_rsp: u64) -> i32;
+    fn hunt_sse2_copy_span(dst: *mut u32, src: *const u32, count: usize);
+    fn hunt_sse2_blend_span(dst: *mut u32, src: *const u32, count: usize);
+    fn hunt_sse2_fill_blend_span(dst: *mut u32, argb: u32, count: usize);
 }
 
 struct UserContext {
@@ -316,6 +320,117 @@ pub fn with_display_surfaces<R>(
         let rects = core::slice::from_raw_parts(addr_of_mut!(ACTIVE_DAMAGE_RECTS) as *const DamageRect, cnt);
         f(back, front, rects)
     }
+}
+
+pub const ARGB_BACK_PHYS: u64 = 0x0100_0000;
+pub const ARGB_WALLPAPER_PHYS: u64 = 0x0180_0000;
+pub const ARGB_CACHE_PHYS: u64 = 0x0200_0000;
+pub const MAX_ARGB_PIXELS: usize = 1920 * 1080;
+
+fn kernel_sse2_copy_span(dst: &mut [u32], src: &[u32]) {
+    let n = dst.len().min(src.len());
+    // SAFETY: CR4.OSFXSR=1 set in Stage 2; bounds clamped via `.min()`; IRQ handlers are `-sse2`. Logged as UNSAFE-0018.
+    unsafe {
+        hunt_sse2_copy_span(dst.as_mut_ptr(), src.as_ptr(), n);
+    }
+}
+
+fn kernel_sse2_fill_span(dst: &mut [u32], argb: u32) {
+    dst.fill(argb);
+}
+
+fn kernel_sse2_blend_span(dst: &mut [u32], src: &[u32]) {
+    let n = dst.len().min(src.len());
+    // SAFETY: CR4.OSFXSR=1 set in Stage 2; bounds clamped via `.min()`; IRQ handlers are `-sse2`. Logged as UNSAFE-0018.
+    unsafe {
+        hunt_sse2_blend_span(dst.as_mut_ptr(), src.as_ptr(), n);
+    }
+}
+
+fn kernel_sse2_fill_blend_span(dst: &mut [u32], argb: u32) {
+    let n = dst.len();
+    // SAFETY: CR4.OSFXSR=1 set in Stage 2; slice len valid; IRQ handlers are `-sse2`. Logged as UNSAFE-0018.
+    unsafe {
+        hunt_sse2_fill_blend_span(dst.as_mut_ptr(), argb, n);
+    }
+}
+
+pub const KERNEL_SSE2_BLITTER: ArgbBlitter = ArgbBlitter {
+    copy_span: kernel_sse2_copy_span,
+    fill_span: kernel_sse2_fill_span,
+    blend_span: kernel_sse2_blend_span,
+    fill_blend_span: kernel_sse2_fill_blend_span,
+};
+
+pub const ARGB_ATLAS_PHYS: u64 = 0x0280_0000;
+pub const ARGB_TEMP_WALL_PHYS: u64 = 0x0290_0000;
+pub const ARGB_PNG_SCRATCH_PHYS: u64 = 0x02B0_0000;
+pub const ARGB_GLYPH_POOL_PHYS: u64 = 0x02BC_0000;
+
+pub struct ArgbAssetArenas<'a> {
+    pub atlas_argb: &'a mut [u32],
+    pub temp_wall_argb: &'a mut [u32],
+    pub png_scratch: &'a mut [u8],
+    pub glyph_pool: &'a mut [u8],
+}
+
+/// Access dedicated identity-mapped physical RAM ARGB backbuffer, caches & asset arenas (`16..44 MiB`)
+/// outside kernel ELF `.bss`, and copy only damaged spans to GOP/LFB MMIO.
+pub fn with_argb_full_env<R>(
+    width: usize,
+    height: usize,
+    fb_base: u64,
+    fb_pitch_bytes: usize,
+    present_damage: &[ArgbRect],
+    f: impl FnOnce(&mut [u32], &mut [u32], &mut [u32], ArgbBlitter, ArgbAssetArenas<'_>) -> R,
+) -> R {
+    let px_count = (width * height).min(MAX_ARGB_PIXELS);
+    // SAFETY: Physical 0x0100_0000..0x02C0_0000 lies inside Stage 2 identity-mapped 128 MiB QEMU RAM,
+    // cleanly above kernel (1M), Ring 3 arena (8M..10M), and LFB BAR0 (>=3G). Logged as UNSAFE-0018.
+    unsafe {
+        let back = core::slice::from_raw_parts_mut(ARGB_BACK_PHYS as *mut u32, px_count);
+        let wallpaper = core::slice::from_raw_parts_mut(ARGB_WALLPAPER_PHYS as *mut u32, px_count);
+        let cache = core::slice::from_raw_parts_mut(ARGB_CACHE_PHYS as *mut u32, MAX_ARGB_PIXELS);
+        let assets = ArgbAssetArenas {
+            atlas_argb: core::slice::from_raw_parts_mut(ARGB_ATLAS_PHYS as *mut u32, 262_144),
+            temp_wall_argb: core::slice::from_raw_parts_mut(ARGB_TEMP_WALL_PHYS as *mut u32, 524_288),
+            png_scratch: core::slice::from_raw_parts_mut(ARGB_PNG_SCRATCH_PHYS as *mut u8, 786_432),
+            glyph_pool: core::slice::from_raw_parts_mut(ARGB_GLYPH_POOL_PHYS as *mut u8, 262_144),
+        };
+        let res = f(back, wallpaper, cache, KERNEL_SSE2_BLITTER, assets);
+
+        if fb_base != 0 && (fb_base & 3) == 0 && !present_damage.is_empty() {
+            let lfb_stride = (fb_pitch_bytes / 4).max(width);
+            let lfb_ptr = fb_base as *mut u32;
+            for rect in present_damage {
+                let x0 = (rect.x.max(0) as usize).min(width);
+                let y0 = (rect.y.max(0) as usize).min(height);
+                let x1 = ((rect.x + rect.w).max(0) as usize).min(width);
+                let y1 = ((rect.y + rect.h).max(0) as usize).min(height);
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let span_w = x1 - x0;
+                for y in y0..y1 {
+                    let src_ptr = back.as_ptr().add(y * width + x0);
+                    let dst_ptr = lfb_ptr.add(y * lfb_stride + x0);
+                    hunt_sse2_copy_span(dst_ptr, src_ptr, span_w);
+                }
+            }
+        }
+        res
+    }
+}
+
+pub fn with_argb_glass_buffers<R>(
+    width: usize,
+    height: usize,
+    fb_base: u64,
+    fb_pitch_bytes: usize,
+    present_damage: &[ArgbRect],
+    f: impl FnOnce(&mut [u32], &mut [u32], &mut [u32], ArgbBlitter) -> R,
+) -> R {
+    with_argb_full_env(width, height, fb_base, fb_pitch_bytes, present_damage, |b, w, c, bl, _| f(b, w, c, bl))
 }
 
 fn is_valid_user_slice(ptr: u64, len: u64) -> bool {

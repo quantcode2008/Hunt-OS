@@ -317,10 +317,18 @@ impl<'a> Compositor<'a> {
         let s = p.settings;
         for &(id, rect) in &layout.toggle_boxes {
             let (label, state_label, badge_col) = match id {
-                QuickToggleId::Wifi => ("Wi-Fi Radio", if s.wifi_on { "ON" } else { "OFF" }, if s.wifi_on { COL_GREEN } else { TEXT_MUTED }),
-                QuickToggleId::Bluetooth => ("Bluetooth", if s.bluetooth_on { "ON" } else { "OFF" }, if s.bluetooth_on { COL_GREEN } else { TEXT_MUTED }),
-                QuickToggleId::Vpn => ("WireGuard VPN", if s.vpn_on { "UP" } else { "DOWN" }, if s.vpn_on { COL_GREEN } else { COL_RED }),
-                QuickToggleId::Tor => ("Tor / Arti", if s.tor_on { "ON" } else { "OFF" }, if s.tor_on { COL_GREEN } else { COL_RED }),
+                QuickToggleId::Wifi => (
+                    "Wi-Fi Radio",
+                    if cfg!(feature = "deferred-wifi") {
+                        if s.wifi_on { "FW:ON" } else { "OFF" }
+                    } else {
+                        "Not available"
+                    },
+                    if cfg!(feature = "deferred-wifi") && s.wifi_on { COL_GREEN } else { TEXT_MUTED },
+                ),
+                QuickToggleId::Bluetooth => ("Bluetooth", "Not available", TEXT_MUTED),
+                QuickToggleId::Vpn => ("WireGuard Gate", if persona.killswitch.wireguard_up { "GATE:UP" } else { "DROP" }, if persona.killswitch.wireguard_up { COL_GREEN } else { COL_RED }),
+                QuickToggleId::Tor => ("Tor Gate", if persona.killswitch.tor_up { "GATE:UP" } else { "DROP" }, if persona.killswitch.tor_up { COL_GREEN } else { COL_RED }),
                 QuickToggleId::Persona => ("Persona", p.name, p.accent_color),
                 QuickToggleId::Camera => ("Camera Sensor", "LOCKED", COL_RED),
                 QuickToggleId::Mic => ("Microphone", "LOCKED", COL_RED),

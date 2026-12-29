@@ -103,11 +103,14 @@ pub fn verify_and_inspect_happ<'a>(bundle: &'a [u8]) -> Result<VerifiedApp<'a>, 
         .checked_add(manifest_len)
         .and_then(|v| v.checked_add(payload_len))
         .ok_or(AppLoadError::BadHeader)?;
-    if version != 1 || manifest_len != 64 || total_expected > bundle.len() {
+    if version != 1 || manifest_len != 64 || total_expected != bundle.len() {
         return Err(AppLoadError::BadHeader);
     }
-    if (flags & 0x01) == 0 {
+    if flags == 0 {
         return Err(AppLoadError::UnsignedApp);
+    }
+    if flags != 0x0001 {
+        return Err(AppLoadError::BadHeader);
     }
 
     let mut pubkey = [0u8; 32];
@@ -185,7 +188,7 @@ pub fn verify_and_inspect_happ<'a>(bundle: &'a [u8]) -> Result<VerifiedApp<'a>, 
                 "App manifest requested privileged kernel/hardware capability",
             ));
         }
-        if net_policy > 2 {
+        if net_policy > 2 || (ct == CapabilityType::Network && !matches!(net_policy, 1 | 2)) {
             return Err(AppLoadError::OverPrivilegedManifest("Invalid net_policy selector"));
         }
         if (r & (rights::MINT | rights::REVOKE | rights::GRANT)) != 0 {
@@ -237,11 +240,14 @@ pub fn verify_and_inspect_compositor_happ<'a>(
         .checked_add(manifest_len)
         .and_then(|v| v.checked_add(payload_len))
         .ok_or(AppLoadError::BadHeader)?;
-    if version != 1 || manifest_len != 64 || total_expected > bundle.len() {
+    if version != 1 || manifest_len != 64 || total_expected != bundle.len() {
         return Err(AppLoadError::BadHeader);
     }
-    if (flags & 0x01) == 0 {
+    if flags == 0 {
         return Err(AppLoadError::UnsignedApp);
+    }
+    if flags != 0x0001 {
+        return Err(AppLoadError::BadHeader);
     }
     let mut pubkey = [0u8; 32];
     pubkey.copy_from_slice(&bundle[16..48]);

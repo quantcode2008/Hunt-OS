@@ -10,7 +10,7 @@
 mod weights;
 
 use core::panic::PanicInfo;
-use libc_lite::{exit, format_u64, getpid, print};
+use libc_lite::{exit, format_u64, getpid, hunt_read_key, hunt_request_sensor, print};
 use weights::{
     BIAS_SCALE_Q12, EMB_SCALE_Q12, EMB_WEIGHT_I8, FC_BIAS_I8, FC_B_SCALE_Q12, FC_WEIGHT_I8,
     FC_W_SCALE_Q12, HIDDEN_DIM, LSTM_BIAS_I8, LSTM_W_HH_I8, LSTM_W_IH_I8, NGRAM_BIGRAM_I8,
@@ -97,6 +97,13 @@ fn score_syscall_trace(trace: &[u8]) -> i32 {
 #[link_section = ".text._start"]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    // Capability-denial self-check: anomaly_service holds zero sensor or keyboard capabilities
+    let mut ktrap = [0u8; 4];
+    if hunt_request_sensor(1) >= 0 || hunt_request_sensor(2) >= 0 || hunt_read_key(ktrap.as_mut_ptr(), ktrap.len()) >= 0 {
+        print("[ANOMALY-SERVICE] SECURITY BREACH: unauthorized sensor/key capability!\n");
+        exit(99);
+    }
+
     let svc_pid = getpid();
     let mut nbuf = [0u8; 20];
     print("[ANOMALY-SERVICE] Userland Int8 PyTorch LSTM+NGram active (CPL=3, pid=");

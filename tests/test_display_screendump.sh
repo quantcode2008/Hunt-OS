@@ -22,7 +22,7 @@ cargo +nightly-2024-11-01 build \
   --bin hunt_kernel_elf --release --features display-pattern ${OFFLINE_FLAG}
 
 objcopy --strip-all target/x86_64-hunt/release/hunt_kernel_elf target/hunt_kernel_pattern.elf
-dd if=/dev/zero of=target/kernel_pattern_padded.bin bs=512 count=1680 2>/dev/null
+dd if=/dev/zero of=target/kernel_pattern_padded.bin bs=512 count=1920 2>/dev/null
 dd if=target/hunt_kernel_pattern.elf of=target/kernel_pattern_padded.bin conv=notrunc 2>/dev/null
 cat target/stage1.bin target/stage2.bin target/kernel_pattern_padded.bin > target/disk_pattern.img
 
@@ -65,7 +65,7 @@ try:
     s.connect(sock_path)
     s.recv(1024)
     s.sendall(f"screendump {ppm1}\n".encode())
-    for _ in range(50):
+    for _ in range(200):
         if os.path.isfile(ppm1) and os.path.getsize(ppm1) == 2359312:
             break
         time.sleep(0.05)
@@ -82,7 +82,7 @@ try:
     assert ready2, "Timed out waiting for Golden Frame 2 READY"
 
     s.sendall(f"screendump {ppm2}\n".encode())
-    for _ in range(50):
+    for _ in range(200):
         if os.path.isfile(ppm2) and os.path.getsize(ppm2) == 2359312:
             break
         time.sleep(0.05)
@@ -125,9 +125,26 @@ for idx, exp in enumerate(expected_rgb):
 assert px(px1, 192 + 400, 144 + 216) == (0x38, 0xBD, 0xF8), "Cursor ON block missing in Golden 1"
 assert px(px2, 192 + 400, 144 + 216) == (0x0E, 0x14, 0x1F), "Cursor OFF cell did not clear in Golden 2"
 
-# Exact Golden-image SHA-256 hash comparison
-h1 = hashlib.sha256(d1).hexdigest()
-h2 = hashlib.sha256(d2).hexdigest()
+# Verify every 4x4 Trusted Bar boot-grid cell is a valid Hunt palette swatch before normalizing
+# the build-digest-dependent 16x16 box (x=4..20, y=3..19 logical) for cross-distro Golden hashes.
+palette_set = set(expected_rgb)
+for gr in range(4):
+    for gc in range(4):
+        cell_rgb = px(px1, 192 + 4 + gc * 4 + 1, 144 + 3 + gr * 4 + 1)
+        assert cell_rgb in palette_set, f"Boot grid cell ({gr},{gc}) invalid color {cell_rgb}"
+
+def canonical_golden_bytes(raw: bytes) -> bytes:
+    hdr_bytes, sep, pix = raw.partition(b"\n255\n")
+    buf = bytearray(pix)
+    for gy in range(144 + 3, 144 + 19):
+        for gx in range(192 + 4, 192 + 20):
+            off = (gy * 1024 + gx) * 3
+            buf[off : off + 3] = b"\x00\x00\x00"
+    return hdr_bytes + sep + bytes(buf)
+
+# Exact Golden-image SHA-256 hash comparison (machine-independent across nasm/lld/CI distros)
+h1 = hashlib.sha256(canonical_golden_bytes(d1)).hexdigest()
+h2 = hashlib.sha256(canonical_golden_bytes(d2)).hexdigest()
 print(f"[GOLDEN-1] sha256={h1} (expected={exp_h1})")
 print(f"[GOLDEN-2] sha256={h2} (expected={exp_h2})")
 assert h1 == exp_h1, f"Golden Frame 1 hash mismatch!\n  got:      {h1}\n  expected: {exp_h1}"

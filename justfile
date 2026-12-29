@@ -67,6 +67,14 @@ test-gui-classic:
 test-display:
 	make test-display
 
+# Run Native-GOP 32-bit ARGB Glass Renderer (SSE2, AA rects, 1px borders, glow sprites, cached blur, 60fps & <8ms/<2ms benchmarks)
+test-argb:
+	make test-argb
+
+# Run Bundled Fonts (SIL OFL Sans/Mono + TTF Cache), PNG Wallpaper, SVG Red/White Atlas (16/24/32/48), Fox Vector & Missing Placeholder Tests
+test-assets:
+	make test-assets
+
 # Run HuntDoc spec, no_std parser/renderer round-trip, malformed corpus, capability & fuzz smoke tests
 test-huntdoc:
 	make test-huntdoc
@@ -110,6 +118,10 @@ test-sec-regression:
 # Run F2 Deferred Features Gate (Wi-Fi firmware, cover traffic, ML anomaly flag-only, TTD, acoustic/QR) strictly after v1.0 tests pass
 test-deferred:
 	make test-deferred
+
+# Run UI2 Rules Gate (Ring 3 per-app caps/manifests/icons, Pixel Console Ctrl+Alt+F1 & 2x/60s, >16ms adaptive flat fills, honest labels)
+test-ui2:
+	make test-ui2
 
 # Run host unit & fixed-bug regression tests + in-kernel no_std unit & stress suite
 test-unit:

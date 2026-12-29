@@ -1,0 +1,13 @@
+{
+  "name": "hunt_compositor_svc",
+  "version": "1.0.0",
+  "ring": 3,
+  "icon": "SPRITE_SHIELD_16X16",
+  "net_policy": 0,
+  "max_mem_pages": 512,
+  "capabilities": [
+    { "type": "PhysicalFrame", "rights": ["READ", "WRITE"] }
+  ],
+  "smoke_test": "just test-gui",
+  "capability_denial_test": "mode=1 Trusted Bar #PF(-14) & mode=8 SYS_READ_KEY EPERM"
+}

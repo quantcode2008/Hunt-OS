@@ -14,6 +14,10 @@ global syscall_entry_asm
 global hunt_enter_usermode_trampoline
 global hunt_ring3_fault_resume
 global hunt_syscall_stack_top
+global hunt_sse2_copy_span
+global hunt_sse2_fill_span
+global hunt_sse2_blend_span
+global hunt_sse2_fill_blend_span
 extern rust_interrupt_dispatcher
 extern rust_syscall_dispatcher
 
@@ -248,6 +252,218 @@ hunt_syscall_stack_top:
     lea rax, [rel syscall_kstack_top]
     ret
 
+; ============================================================================
+; Hardware SSE2 ARGB Scanline Primitives (SysV x86_64 ABI, CR4.OSFXSR=1)
+; Exact u16x8 SRC_OVER formula:
+;   t = src * a + dst * (255 - a) + 128
+;   out = ((t + (t >> 8)) >> 8) | 0xFF000000
+; ============================================================================
+; void hunt_sse2_copy_span(u32 *dst /*rdi*/, const u32 *src /*rsi*/, usize count /*rdx*/)
+hunt_sse2_copy_span:
+    test rdx, rdx
+    jz .copy_done
+.copy_loop4:
+    cmp rdx, 4
+    jb .copy_tail
+    movdqu xmm0, [rsi]
+    movdqu [rdi], xmm0
+    add rsi, 16
+    add rdi, 16
+    sub rdx, 4
+    jmp .copy_loop4
+.copy_tail:
+    test rdx, rdx
+    jz .copy_done
+    mov eax, [rsi]
+    mov [rdi], eax
+    add rsi, 4
+    add rdi, 4
+    dec rdx
+    jmp .copy_tail
+.copy_done:
+    ret
+
+; void hunt_sse2_fill_span(u32 *dst /*rdi*/, u32 argb /*esi*/, usize count /*rdx*/)
+hunt_sse2_fill_span:
+    test rdx, rdx
+    jz .fill_done
+    movd xmm0, esi
+    pshufd xmm0, xmm0, 0x00
+.fill_loop4:
+    cmp rdx, 4
+    jb .fill_tail
+    movdqu [rdi], xmm0
+    add rdi, 16
+    sub rdx, 4
+    jmp .fill_loop4
+.fill_tail:
+    test rdx, rdx
+    jz .fill_done
+    mov [rdi], esi
+    add rdi, 4
+    dec rdx
+    jmp .fill_tail
+.fill_done:
+    ret
+
+; void hunt_sse2_blend_span(u32 *dst /*rdi*/, const u32 *src /*rsi*/, usize count /*rdx*/)
+hunt_sse2_blend_span:
+    test rdx, rdx
+    jz .blend_done
+    pxor xmm7, xmm7
+    movdqa xmm6, [rel sse2_255_u16]
+    movdqa xmm5, [rel sse2_round128_u16]
+    movdqa xmm4, [rel sse2_alpha_ff_u32]
+.blend_loop4:
+    cmp rdx, 4
+    jb .blend_tail
+    movdqu xmm0, [rsi]              ; 4 src ARGB pixels
+    movdqu xmm1, [rdi]              ; 4 dst ARGB pixels
+
+    ; --- Low 2 pixels (px0, px1) ---
+    movdqa xmm2, xmm0
+    movdqa xmm3, xmm1
+    punpcklbw xmm2, xmm7            ; src u16x8: [B0,G0,R0,A0, B1,G1,R1,A1]
+    punpcklbw xmm3, xmm7            ; dst u16x8
+    movdqa xmm8, xmm2
+    pshuflw xmm8, xmm8, 0xFF        ; broadcast A0 to low 4 words
+    pshufhw xmm8, xmm8, 0xFF        ; broadcast A1 to high 4 words
+    movdqa xmm9, xmm6
+    psubw xmm9, xmm8                ; inv_a = 255 - a
+    pmullw xmm2, xmm8               ; src * a
+    pmullw xmm3, xmm9               ; dst * (255 - a)
+    paddusw xmm2, xmm3
+    paddusw xmm2, xmm5              ; t = src*a + dst*(255-a) + 128
+    movdqa xmm8, xmm2
+    psrlw xmm8, 8
+    paddusw xmm2, xmm8
+    psrlw xmm2, 8                   ; (t + (t >> 8)) >> 8
+
+    ; --- High 2 pixels (px2, px3) ---
+    movdqa xmm3, xmm0
+    movdqa xmm10, xmm1
+    punpckhbw xmm3, xmm7            ; src u16x8 (px2, px3)
+    punpckhbw xmm10, xmm7           ; dst u16x8 (px2, px3)
+    movdqa xmm8, xmm3
+    pshuflw xmm8, xmm8, 0xFF        ; broadcast A2
+    pshufhw xmm8, xmm8, 0xFF        ; broadcast A3
+    movdqa xmm9, xmm6
+    psubw xmm9, xmm8                ; inv_a
+    pmullw xmm3, xmm8
+    pmullw xmm10, xmm9
+    paddusw xmm3, xmm10
+    paddusw xmm3, xmm5
+    movdqa xmm8, xmm3
+    psrlw xmm8, 8
+    paddusw xmm3, xmm8
+    psrlw xmm3, 8
+
+    packuswb xmm2, xmm3             ; recombine 4 ARGB pixels
+    por xmm2, xmm4                  ; force opaque 0xFF alpha on backbuffer
+    movdqu [rdi], xmm2
+
+    add rsi, 16
+    add rdi, 16
+    sub rdx, 4
+    jmp .blend_loop4
+
+.blend_tail:
+    test rdx, rdx
+    jz .blend_done
+    mov eax, [rsi]
+    mov ecx, [rdi]
+    movd xmm0, eax
+    movd xmm1, ecx
+    punpcklbw xmm0, xmm7
+    punpcklbw xmm1, xmm7
+    pshuflw xmm8, xmm0, 0xFF
+    movdqa xmm9, xmm6
+    psubw xmm9, xmm8
+    pmullw xmm0, xmm8
+    pmullw xmm1, xmm9
+    paddusw xmm0, xmm1
+    paddusw xmm0, xmm5
+    movdqa xmm8, xmm0
+    psrlw xmm8, 8
+    paddusw xmm0, xmm8
+    psrlw xmm0, 8
+    packuswb xmm0, xmm7
+    por xmm0, xmm4
+    movd eax, xmm0
+    mov [rdi], eax
+    add rsi, 4
+    add rdi, 4
+    dec rdx
+    jmp .blend_tail
+.blend_done:
+    ret
+
+; void hunt_sse2_fill_blend_span(u32 *dst /*rdi*/, u32 argb /*esi*/, usize count /*rdx*/)
+hunt_sse2_fill_blend_span:
+    test rdx, rdx
+    jz .fblend_done
+    pxor xmm7, xmm7
+    movd xmm0, esi
+    pshufd xmm0, xmm0, 0x00         ; 4 copies of src argb
+    punpcklbw xmm0, xmm7            ; src u16x8 (2 copies)
+    movdqa xmm8, xmm0
+    pshuflw xmm8, xmm8, 0xFF
+    pshufhw xmm8, xmm8, 0xFF        ; a broadcast across all 8 lanes
+    movdqa xmm6, [rel sse2_255_u16]
+    movdqa xmm9, xmm6
+    psubw xmm9, xmm8                ; inv_a broadcast
+    pmullw xmm0, xmm8               ; precompute src*a
+    movdqa xmm5, [rel sse2_round128_u16]
+    paddusw xmm0, xmm5              ; src*a + 128 precomputed!
+    movdqa xmm4, [rel sse2_alpha_ff_u32]
+.fblend_loop4:
+    cmp rdx, 4
+    jb .fblend_tail
+    movdqu xmm1, [rdi]
+    movdqa xmm2, xmm1
+    movdqa xmm3, xmm1
+    punpcklbw xmm2, xmm7
+    punpckhbw xmm3, xmm7
+    pmullw xmm2, xmm9               ; dst_lo * inv_a
+    pmullw xmm3, xmm9               ; dst_hi * inv_a
+    paddusw xmm2, xmm0              ; + src*a + 128
+    paddusw xmm3, xmm0
+    movdqa xmm10, xmm2
+    movdqa xmm11, xmm3
+    psrlw xmm10, 8
+    psrlw xmm11, 8
+    paddusw xmm2, xmm10
+    paddusw xmm3, xmm11
+    psrlw xmm2, 8
+    psrlw xmm3, 8
+    packuswb xmm2, xmm3
+    por xmm2, xmm4
+    movdqu [rdi], xmm2
+    add rdi, 16
+    sub rdx, 4
+    jmp .fblend_loop4
+.fblend_tail:
+    test rdx, rdx
+    jz .fblend_done
+    mov eax, [rdi]
+    movd xmm1, eax
+    punpcklbw xmm1, xmm7
+    pmullw xmm1, xmm9
+    paddusw xmm1, xmm0
+    movdqa xmm10, xmm1
+    psrlw xmm10, 8
+    paddusw xmm1, xmm10
+    psrlw xmm1, 8
+    packuswb xmm1, xmm7
+    por xmm1, xmm4
+    movd eax, xmm1
+    mov [rdi], eax
+    add rdi, 4
+    dec rdx
+    jmp .fblend_tail
+.fblend_done:
+    ret
+
 section .bss
 alignb 16
 trampoline_return_rsp: resq 1
@@ -271,3 +487,8 @@ isr_stub_table:
 %endrep
     ; Vector 255 (index 48 in table)
     dq isr_stub_255
+
+align 16
+sse2_255_u16:      times 8 dw 255
+sse2_round128_u16: times 8 dw 128
+sse2_alpha_ff_u32: times 4 dd 0xFF000000

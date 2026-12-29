@@ -138,6 +138,21 @@ fn test_signed_app_loader_breaks() -> Result<(), &'static str> {
     }
     tmp[112] ^= 0x01;
 
+    // 5b. Patched header flags high bits (0x0003) MUST be rejected
+    tmp[6] = 0x03;
+    if !matches!(verify_and_inspect_happ(&tmp[..n]), Err(AppLoadError::BadHeader)) {
+        return Err("CRITICAL BUG: Patched header flags high bits passed verification!");
+    }
+    tmp[6] = 0x01;
+
+    // 5c. Trailing unauthenticated byte appended past payload_len MUST be rejected
+    if n + 1 <= tmp.len() {
+        tmp[n] = 0x90;
+        if !matches!(verify_and_inspect_happ(&tmp[..n + 1]), Err(AppLoadError::BadHeader)) {
+            return Err("CRITICAL BUG: Trailing unauthenticated .happ bytes ignored!");
+        }
+    }
+
     // 6. Attempt to pass non-compositor app as compositor (.happ requiring PhysicalFrame only)
     if verify_and_inspect_compositor_happ(&tmp[..n], 0x00A0_0000).is_ok() {
         return Err("CRITICAL BUG: Regular app passed verify_and_inspect_compositor_happ!");
