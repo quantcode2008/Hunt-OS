@@ -25,7 +25,9 @@ pub mod shell;
 pub mod gui;
 pub mod audit_log;
 pub mod deadman;
+#[cfg(feature = "deferred-ttd")]
 pub mod ttd;
+pub mod sec_regression;
 pub mod no_std_tests;
 pub mod stress;
 
@@ -356,14 +358,16 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     // 14. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
     net::init_net_and_run_milestone()?;
 
-    // 15. Security Hardening Gate: Hash-Chained Audit Log, Dead-Man's Switch, TPM Measured Boot & Time-Travel Debugging
+    // 15. Security Hardening Gate: Hash-Chained Audit Log, Dead-Man's Switch, TPM Measured Boot (+ optional Deferred TTD)
     audit_log::run_audit_log_boot_verification()?;
     deadman::verify_deadman_switch_triggers()?;
     crypto::tpm::verify_tpm_measured_boot(&digest)?;
+    #[cfg(feature = "deferred-ttd")]
     ttd::verify_time_travel_debugging()?;
     boot_ui.update_stage(6, gui::boot_screen::BootStageStatus::Done);
 
-    // 16. In-Kernel `no_std` Unit Tests & Stress Tests (CNode Saturation + Scheduler/Trap Torture)
+    // 16. F1 Adversarial Security Regression, In-Kernel `no_std` Unit Tests & Stress Tests
+    sec_regression::run_f1_security_regression()?;
     no_std_tests::run_no_std_unit_tests()?;
     stress::run_kernel_stress_tests()?;
 

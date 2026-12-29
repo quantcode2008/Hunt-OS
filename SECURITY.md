@@ -50,8 +50,10 @@ Include:
 - `syscall`/`sysretq` validation gaps, Ring 3 pointer escape outside `0x00800000..0x00A00000`, or IDT/GDT/IST escalation (`kernel/src/syscall.rs`, `kernel/src/gdt.rs`, `kernel/src/idt.rs`).
 - Bypass of the fail-closed Kernel Kill Switch, Tor stream isolation, or WireGuard Noise handshake/transport (`kernel/src/net/`).
 - Signed application `.happ` verification bypasses or over-privileged manifest acceptance (`kernel/src/app_loader.rs`).
+- USB firewall descriptor bypasses, cross-device IOMMU DMA boundary leaks, or duress wipe policy bypasses (`kernel/src/drivers/usb/firewall.rs`, `kernel/src/drivers/iommu.rs`, `kernel/src/crypto/duress.rs`, verified continuously by `just test-sec-regression`).
 - Cryptographic implementation errors, timing side-channels (`dudect`), CSPRNG weakness, key non-zeroization, or LFS/FDE duress leakage (`kernel/src/crypto/`, `kernel/src/fs/`).
 - Build non-determinism or signature/hash verification bypasses (`tools/sign_release.py`, `tests/test_reproducible.sh`).
+- Post-v1.0 feature isolation violations (`deferred-wifi`, `deferred-cover-traffic`, `deferred-ml-anomaly`, `deferred-ttd`, `deferred-acoustic-qr` leaking into default builds).
 
 ### Out of Scope
 - Denial-of-service requiring local Ring 0 / physical console sabotage outside `docs/THREAT_MODEL.md`.

@@ -712,4 +712,52 @@ mod tests {
             assert!(max_c <= 15, "4-bit palette index out of range");
         }
     }
+
+    #[test]
+    fn f1_adversarial_security_regression() {
+        // 1. Every host capability type rejects rights escalation, badge rewrite & OOB slot
+        for (i, ct) in [
+            CapabilityType::Endpoint,
+            CapabilityType::File,
+            CapabilityType::Network,
+            CapabilityType::IOPort,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut cn = CNode::new();
+            cn.slots[0] = Capability {
+                cap_type: *ct,
+                rights: rights::READ | rights::MINT | rights::REVOKE,
+                badge: 0x20 + i as u16,
+                generation: 1,
+                object_ptr: 0x5000,
+                parent_slot: None,
+                is_revoked: false,
+            };
+            assert!(cn.mint(0, 1, rights::READ | rights::WRITE, 0).is_err());
+            assert!(cn.mint(0, 1, rights::READ, 0x99).is_err());
+            assert!(cn.mint(0, MAX_SLOTS, rights::READ, 0).is_err());
+            cn.mint(0, 1, rights::READ, 0).unwrap();
+            assert!(cn.mint(1, 2, rights::READ, 0).is_err()); // child lacks MINT
+            cn.revoke(0).unwrap();
+            assert_eq!(cn.slots[1].cap_type, CapabilityType::Null);
+            assert!(cn.slots[1].is_revoked);
+        }
+
+        // 2. Signed app header rejects corrupted magic, overflowing payload & missing signed flag
+        let mut fake = vec![0u8; 200];
+        fake[0..4].copy_from_slice(b"HAPP");
+        fake[4..6].copy_from_slice(&1u16.to_le_bytes());
+        fake[6..8].copy_from_slice(&0u16.to_le_bytes()); // unsigned flag bit0=0
+        fake[8..12].copy_from_slice(&64u32.to_le_bytes());
+        fake[12..16].copy_from_slice(&10u32.to_le_bytes());
+        assert!(parse_happ_header_and_policy(&fake).is_err());
+        fake[6..8].copy_from_slice(&1u16.to_le_bytes());
+        fake[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_happ_header_and_policy(&fake).is_err());
+
+        // 3. ELF bounds reject segment outside 2 MiB user arena [0x800000..0xA00000)
+        assert!(validate_ring3_elf_bounds(&fake).is_err());
+    }
 }

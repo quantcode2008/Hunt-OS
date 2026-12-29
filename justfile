@@ -99,9 +99,17 @@ test-input:
 test-features:
 	make test-features
 
-# Run Security Hardening Suite (Hash Audit Log, Dead-Man Switch, TPM, TTD, Anomaly ML, Miri/ASan/Unsafe Budget)
+# Run Security Hardening Suite (Hash Audit Log, Dead-Man Switch, TPM, Miri/ASan, Unsafe Budget & Deferred Gate)
 test-hardening:
 	make test-hardening
+
+# Run F1 Adversarial Security Regression (attempts to break every capability, .happ loader, USB firewall, DMA, kill switch & duress boot)
+test-sec-regression:
+	make test-sec-regression
+
+# Run F2 Deferred Features Gate (Wi-Fi firmware, cover traffic, ML anomaly flag-only, TTD, acoustic/QR) strictly after v1.0 tests pass
+test-deferred:
+	make test-deferred
 
 # Run host unit & fixed-bug regression tests + in-kernel no_std unit & stress suite
 test-unit:

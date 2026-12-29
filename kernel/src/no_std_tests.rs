@@ -28,6 +28,7 @@ use crate::gui::wm::{
 };
 use crate::persona::{PersonaId, PersonaManager};
 use crate::serial_print;
+#[cfg(feature = "deferred-ttd")]
 use crate::ttd::{TraceKind, TtdRecorder};
 
 pub fn run_no_std_unit_tests() -> Result<(), &'static str> {
@@ -70,10 +71,13 @@ pub fn run_no_std_unit_tests() -> Result<(), &'static str> {
         return Err("no_std test failed: Work-WG default route incorrect");
     }
 
-    // 6. TTD deterministic replay unit check
-    let mut ttd = TtdRecorder::new();
-    ttd.record(TraceKind::Interrupt, 32, 0, 0, 0);
-    ttd.verify_deterministic_replay()?;
+    // 6. TTD deterministic replay unit check (when deferred-ttd feature enabled)
+    #[cfg(feature = "deferred-ttd")]
+    {
+        let mut ttd = TtdRecorder::new();
+        ttd.record(TraceKind::Interrupt, 32, 0, 0, 0);
+        ttd.verify_deterministic_replay()?;
+    }
 
     // 7. Original 8x8 const font + box-drawing + 16-color TextCellSurface scroll & blink check
     if HUNT_FONT_8X8[b'A' as usize - 0x20][0] == 0 || HUNT_BOX_8X8[0][3] != 0xFF {

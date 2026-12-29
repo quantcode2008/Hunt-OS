@@ -5,6 +5,15 @@ on:
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'Which suite to run (choose fuzz-only to skip already-passed soak shards)'
+        type: choice
+        required: true
+        default: 'fuzz-only'
+        options:
+          - fuzz-only
+          - soak-only
+          - all
       fuzz_seconds:
         description: 'libFuzzer duration in seconds per parser target (3600 = 1h)'
         required: false
@@ -17,6 +26,7 @@ on:
 jobs:
   fuzz-parsers:
     name: Parser Fuzz >= 1h (${{ matrix.target }})
+    if: ${{ github.event_name == 'schedule' || inputs.scope == 'fuzz-only' || inputs.scope == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -35,15 +45,16 @@ jobs:
             --component rust-src,llvm-tools-preview \
             --default
       - name: Install cargo-fuzz
-        run: cargo +nightly-2024-11-01 install cargo-fuzz --locked
+        run: cargo +nightly-2024-11-01 install cargo-fuzz --version 0.12.0 --locked
       - name: Run >= 1h Parser Fuzzing (${{ matrix.target }})
         run: |
           mkdir -p "fuzz/corpus/${{ matrix.target }}" "fuzz/artifacts/${{ matrix.target }}"
-          FUZZ_SECONDS="${{ github.event.inputs.fuzz_seconds || '3600' }}"
+          FUZZ_SECONDS="${{ inputs.fuzz_seconds || '3600' }}"
           (cd fuzz && cargo +nightly-2024-11-01 fuzz run "${{ matrix.target }}" -- -max_total_time="${FUZZ_SECONDS}" -print_final_stats=1)
 
   soak-24h:
     name: Random-Input GUI Soak (Shard ${{ matrix.shard }}/5)
+    if: ${{ github.event_name == 'schedule' || inputs.scope == 'soak-only' || inputs.scope == 'all' }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -65,4 +76,4 @@ jobs:
       - name: Build Disk Image & Run Continuous GUI Random-Input Soak
         run: |
           make disk
-          SOAK_SECONDS="${{ github.event.inputs.soak_seconds || '18000' }}" ./tests/soak_24h.sh
+          SOAK_SECONDS="${{ inputs.soak_seconds || '18000' }}" ./tests/soak_24h.sh

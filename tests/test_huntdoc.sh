@@ -21,6 +21,7 @@ cargo +nightly-2024-11-01 miri test --manifest-path host_audit/Cargo.toml huntdo
 RUSTFLAGS="-Zsanitizer=address" cargo +nightly-2024-11-01 test --manifest-path host_audit/Cargo.toml --target x86_64-unknown-linux-gnu huntdoc
 
 echo "==> 3. Running cargo-fuzz on fuzz_huntdoc for ${FUZZ_SECONDS}s (libFuzzer + ASan)..."
+mkdir -p fuzz/corpus/fuzz_huntdoc fuzz/artifacts/fuzz_huntdoc
 (cd fuzz && cargo +nightly-2024-11-01 fuzz run fuzz_huntdoc -- -max_total_time="${FUZZ_SECONDS}" -print_final_stats=1)
 
 echo "==> 4. Verifying In-Kernel no_std HuntDoc Suite & CNode Owner Macro Confinement in QEMU..."

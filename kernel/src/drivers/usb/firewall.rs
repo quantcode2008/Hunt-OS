@@ -140,12 +140,13 @@ impl UsbFirewall {
 
         match iface_class {
             usb_class::HID => {
-                if iface_protocol == hid_protocol::KEYBOARD {
+                // Strictly require Boot Interface subclass (1) for keyboard/mouse
+                if iface_subclass == 1 && iface_protocol == hid_protocol::KEYBOARD {
                     UsbFirewallVerdict::AllowedKeyboard
-                } else if iface_protocol == hid_protocol::MOUSE {
+                } else if iface_subclass == 1 && iface_protocol == hid_protocol::MOUSE {
                     UsbFirewallVerdict::AllowedMouse
                 } else {
-                    // Non-boot / non-whitelisted HID
+                    // Non-boot / rogue HID interface blocked cleanly
                     UsbFirewallVerdict::BlockedUnknownClass(iface_class)
                 }
             }
@@ -164,6 +165,34 @@ impl UsbFirewall {
             }
             unknown => UsbFirewallVerdict::BlockedUnknownClass(unknown),
         }
+    }
+
+    /// Fail-closed composite device evaluation: ALL interfaces on a device must pass whitelist checks.
+    pub fn inspect_device_and_interfaces(dev_desc: &[u8], ifaces: &[&[u8]]) -> UsbFirewallVerdict {
+        let dev_v = Self::inspect_device(dev_desc);
+        match dev_v {
+            UsbFirewallVerdict::AllowedHub if ifaces.is_empty() && dev_desc.len() >= 5 && dev_desc[4] == usb_class::PER_INTERFACE => {
+                // Composite (class 0x00) descriptor with zero declared interfaces fails closed
+                return UsbFirewallVerdict::MalformedDescriptor;
+            }
+            UsbFirewallVerdict::BlockedUnknownClass(_)
+            | UsbFirewallVerdict::BlockedVendorSpecific(_)
+            | UsbFirewallVerdict::BlockedPrivacyDenied(_)
+            | UsbFirewallVerdict::MalformedDescriptor => return dev_v,
+            _ => {}
+        }
+        let mut last_allowed = dev_v;
+        for iface in ifaces {
+            let iv = Self::inspect_interface(iface);
+            match iv {
+                UsbFirewallVerdict::AllowedKeyboard
+                | UsbFirewallVerdict::AllowedMouse
+                | UsbFirewallVerdict::AllowedStorage
+                | UsbFirewallVerdict::AllowedHub => last_allowed = iv,
+                blocked => return blocked,
+            }
+        }
+        last_allowed
     }
 }
 

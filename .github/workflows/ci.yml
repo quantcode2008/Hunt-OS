@@ -52,6 +52,7 @@ jobs:
             ovmf \
             mtools \
             lld \
+            clang \
             dosfstools \
             binutils \
             python3-cryptography \
@@ -66,7 +67,7 @@ jobs:
 
       - name: Install cargo-fuzz
         run: |
-          cargo +nightly-2024-11-01 install cargo-fuzz --locked || true
+          cargo +nightly-2024-11-01 install cargo-fuzz --version 0.12.0 --locked
       - name: Install Just runner
         uses: extractions/setup-just@v4
 
@@ -79,9 +80,13 @@ jobs:
         run: |
           just test-perf
 
-      - name: Run All QEMU Integration, Security, Networking, GUI, Hardening & Stress Suites
+      - name: Run All v1.0 QEMU Integration, Security Regression, Networking, GUI, Hardening & Stress Suites
         run: |
           just test-all
+
+      - name: Run F2 Deferred Features Gate (strictly after v1.0 test-all passes)
+        run: |
+          just test-deferred
 
       - name: Run 100x Mid-Write QEMU Power-Cut Filesystem Consistency Test
         run: |
@@ -102,7 +107,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm lld
+          sudo apt-get install -y nasm lld binutils python3-cryptography
 
       - name: Install Rust Nightly (pinned 2024-11-01)
         run: |
@@ -114,10 +119,6 @@ jobs:
       - name: Install Just runner
         uses: extractions/setup-just@v4
 
-      - name: Install Python cryptography for Ed25519 signature verification
-        run: |
-          python3 -m pip install --no-cache-dir cryptography
-
       - name: Verify Bit-Identical Reproducible Builds (2 Clean Builds)
         run: |
           just test-repro
@@ -126,6 +127,7 @@ jobs:
         run: |
           just sign-release
           just test-release
+          just pre-publish-check
 
       - name: Upload Signed Release Artifacts & Hashes
         uses: actions/upload-artifact@v4

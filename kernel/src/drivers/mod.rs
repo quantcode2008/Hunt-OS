@@ -104,6 +104,8 @@ pub fn init_drivers_and_run_milestone() -> Result<(), &'static str> {
     serial_print("[DRIVERS] 6. Network Subsystem (virtio-net & e1000)...\n")?;
     net::virtio_net::VirtioNetDriver::new(0).init()?;
     net::e1000::E1000Driver::new(0).init()?;
+    #[cfg(feature = "deferred-wifi")]
+    net::iwlwifi::verify_intel_wifi_deferred_driver()?;
 
     // ------------------------------------------------------------------------
     // 7. Hardware Privacy Subsystem (Camera / Mic Denied by Default)

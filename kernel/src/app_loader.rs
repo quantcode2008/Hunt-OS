@@ -30,6 +30,7 @@ pub const TRUSTED_APP_SIGNING_PUBKEY: [u8; 32] = [
 pub static HELLO_LIMITED_HAPP: &[u8] = include_bytes!("../../target/hello_app.happ");
 pub static UNSIGNED_TEST_HAPP: &[u8] = include_bytes!("../../target/unsigned_app.happ");
 pub static OVERPRIV_TEST_HAPP: &[u8] = include_bytes!("../../target/overpriv_app.happ");
+#[cfg(feature = "deferred-ml-anomaly")]
 pub static ANOMALY_SERVICE_HAPP: &[u8] = include_bytes!("../../target/anomaly_service.happ");
 pub static COMPOSITOR_SVC_HAPP: &[u8] = include_bytes!("../../target/compositor_svc.happ");
 
@@ -169,18 +170,23 @@ pub fn verify_and_inspect_happ<'a>(bundle: &'a [u8]) -> Result<VerifiedApp<'a>, 
         }
         let r = r_raw as u8;
 
-        // Over-privilege policy: ordinary user apps CANNOT request Untyped, PhysicalFrame, PageTable, IOPort, IrqHandler, or MINT/REVOKE
+        // Over-privilege policy: ordinary user apps CANNOT request Untyped, PhysicalFrame, PageTable, TCB, CNode, IOPort, IrqHandler, or MINT/REVOKE/GRANT
         if matches!(
             ct,
             CapabilityType::UntypedMemory
                 | CapabilityType::PhysicalFrame
                 | CapabilityType::PageTable
+                | CapabilityType::TCB
+                | CapabilityType::CNode
                 | CapabilityType::IOPort
                 | CapabilityType::IrqHandler
         ) {
             return Err(AppLoadError::OverPrivilegedManifest(
                 "App manifest requested privileged kernel/hardware capability",
             ));
+        }
+        if net_policy > 2 {
+            return Err(AppLoadError::OverPrivilegedManifest("Invalid net_policy selector"));
         }
         if (r & (rights::MINT | rights::REVOKE | rights::GRANT)) != 0 {
             return Err(AppLoadError::OverPrivilegedManifest(
@@ -366,19 +372,22 @@ pub fn run_signed_app_and_libc_milestone(
 
     serial_print("[LIBC-LITE] Ring 3 hello_app ran in CPL=3 via syscall/sysretq & exited 0 PASSED\n")?;
 
-    // 4. Verify & execute PyTorch-trained int8 LSTM+NGram anomaly detector strictly in Ring 3 userland service
-    let anom_app = verify_and_inspect_happ(ANOMALY_SERVICE_HAPP)
-        .map_err(|_| "Failed to verify signed anomaly_detector_svc bundle")?;
-    let anom_report = execute_ring3_elf(
-        anom_app.payload,
-        102,
-        coarse_clock_ms,
-        &anom_app.granted_caps[..anom_app.granted_cap_count],
-    )?;
-    if anom_report.exit_code != 0 {
-        return Err("Ring 3 userland anomaly detector service exited with non-zero status");
+    // 4. Verify & execute PyTorch-trained int8 LSTM+NGram anomaly detector strictly in Ring 3 userland service (deferred flag)
+    #[cfg(feature = "deferred-ml-anomaly")]
+    {
+        let anom_app = verify_and_inspect_happ(ANOMALY_SERVICE_HAPP)
+            .map_err(|_| "Failed to verify signed anomaly_detector_svc bundle")?;
+        let anom_report = execute_ring3_elf(
+            anom_app.payload,
+            102,
+            coarse_clock_ms,
+            &anom_app.granted_caps[..anom_app.granted_cap_count],
+        )?;
+        if anom_report.exit_code != 0 {
+            return Err("Ring 3 userland anomaly detector service exited with non-zero status");
+        }
+        serial_print("[ANOMALY-GATE] Userland-only int8 PyTorch LSTM+NGram detector verified (flag-only, never-kill) PASSED\n")?;
     }
-    serial_print("[ANOMALY-GATE] Userland-only int8 PyTorch LSTM+NGram detector verified (flag-only, never-kill) PASSED\n")?;
 
     Ok((report, app.sha256))
 }

@@ -10,10 +10,11 @@ Observed across two independent clean builds (`make clean && make iso`) on `nigh
 
 ```text
 8852f1bbdbafcbfd593fb2c785700fbdde6b793afb2eb653b3fdfd5f9ced08b2  anomaly_service.happ
-c0d96e6f91586439c3db374a8c62b61f5d79b071fa30251c49224a13d726ec71  hello_app.happ
-fcaf0feeedbb8147c885bf5d799c14b25c11c128ecf0faa33f1d5bd3cd50662c  hunt-os-base-no-tor.iso
-a8a2b1e039c491b540b498086a7dd006372216902dedadb608dbfce8dadfcec2  hunt-os-usb-raw.img
-cc95c0745fb4f137f0ac0a57a0da9f9a1f42b75bddd80d2ce06ea2da721a5f03  hunt_kernel_stripped.elf
+087e6f5705ddcb742c3c73a8beab93d1f50f157065b9fdbc6b582748bb0db06e  compositor_svc.happ
+1d246f4272d406d88e636e180ba6318dafba30d1c3667feb67be831faad9560c  hello_app.happ
+54564d4b3bdd7bbb837b9abe123870c8affd97fb06b62fe9cbca39429d5bbca9  hunt-os-base-no-tor.iso
+747b09952c76aea22dc25d22afa5b76995dbc59d4a6f48a2a2c55b6782be8c5d  hunt-os-usb-raw.img
+4744b9473acb4c86a19d419dcbc0d6691e62e4bff44d2282d9341dee8f9c2dec  hunt_kernel_stripped.elf
 ```
 
 ### Signed Release Key Scope

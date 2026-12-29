@@ -22,7 +22,9 @@ Hunt OS is a clean-room, capability-secured, privacy-first `x86_64` operating sy
 |  - Storage & Plausible Deniability (FDE, LFS, Shamir SSS, Duress Vol)   |
 |  - Network Isolation (`smoltcp`, WireGuard Noise, Arti/Tor, Kill Switch)|
 |  - Security Services (PCI Ed25519 Whitelist, Compositor/WM, Trusted     |
-|    Input SAS, Hash Audit Log, Dead-Man Switch, TPM PCR Gate, TTD)       |
+|    Input SAS, Hash Audit Log, Dead-Man Switch, TPM PCR Gate, F1 Suite) |
+|  - Post-v1.0 Feature Flags (`deferred-wifi`, `deferred-cover-traffic`, |
+|    `deferred-ml-anomaly`, `deferred-ttd`, `deferred-acoustic-qr`)        |
 +------------------------------------+------------------------------------+
                                      | CPL=3 syscall/sysretq
                                      v
@@ -66,7 +68,7 @@ Hunt OS is a clean-room, capability-secured, privacy-first `x86_64` operating sy
 - **Capability Engine (`kernel/src/capability.rs`, `docs/CAPABILITIES.md`)**:
   - Zero ambient root authority. Fixed 256-slot `CNode`s store 16-byte aligned `Capability` tokens with `Rights` bitmasks, immutable `badge` tags, `CapabilityDerivationTree` (`parent_slot`) transitive revocation, and volatile `CWE-14` zeroization.
 - **Signed `.happ` v1 Loader (`kernel/src/app_loader.rs`)**:
-  - Refuses unsigned apps (`flags bit0 == 0`), untrusted keys (`!= TRUSTED_APP_SIGNING_PUBKEY`), invalid RFC 8032 Ed25519 signatures over `(manifest || payload)`, sensor requests (`allow_camera` / `allow_mic`), forbidden types (`UntypedMemory`, `IOPort`, `IrqHandler`), `MINT`/`REVOKE` requests, or memory budgets `> 512` pages before mapping a single byte.
+  - Refuses unsigned apps (`flags bit0 == 0`), untrusted keys (`!= TRUSTED_APP_SIGNING_PUBKEY`), invalid RFC 8032 Ed25519 signatures over `(manifest || payload)`, sensor requests (`allow_camera` / `allow_mic`), forbidden types (`UntypedMemory`, `PhysicalFrame`, `PageTable`, `TCB`, `CNode`, `IOPort`, `IrqHandler`), `MINT`/`REVOKE`/`GRANT` requests, or memory budgets `> 512` pages before mapping a single byte.
 - **Persona Engine (`kernel/src/persona.rs`)**:
   - Switches `Anon-Tor`, `Work-WG`, and `Research` profiles atomically updating network routes, jittered coarse clock offsets, isolated VFS roots, settings, and cryptographic wipe on `Research` ephemeral exit.
 
@@ -89,5 +91,6 @@ Hunt OS is a clean-room, capability-secured, privacy-first `x86_64` operating sy
   - `smoltcp` TCP/UDP/ARP/DHCP/DNS integration over e1000/VirtIO-net, pure Rust Noise `WireGuard` (`wireguard.rs`), `Arti/Tor` stream-isolated circuit abstraction (`arti_tor.rs`), randomized per-session MAC/hostname & coarse clocks (`identity.rs`), and a **fail-closed Kernel Kill Switch** dropping all packets when the selected tunnel goes down.
 - **Compositor, WM & Shell (`kernel/src/gui/`, `kernel/src/shell/`, `kernel/src/tools.rs`)**:
   - Bochs VBE (`1024x768x32`) linear framebuffer (with 80×25 VGA text fallback), Master-Stack Tiling WM leaving a kernel-reserved top status bar, non-overlayable hardware `CAM`/`MIC` privacy indicator, hardware Secure Attention Sequence (`Ctrl+Alt+Home`) Trusted Input Path gating Quick-Settings toggles, plus the `hsh` shell with `hex`, `disasm`, `kmem`, and `why`.
-- **Hardening & Forensics (`audit_log.rs`, `deadman.rs`, `tpm.rs`, `ttd.rs`, `userland/anomaly_service/`)**:
-  - SHA-256 hash-chained audit log verified on boot, panic-hotkey / USB-removal Dead-Man's Switch RAM key zeroization, TPM PCR measured boot gate, deterministic Syscall/IRQ Time-Travel Debugging (`TtdRecorder`), and a confined Ring 3 int8 PyTorch LSTM + N-Gram anomaly detector operating strictly in **flag-only, never-kill** mode.
+- **Hardening, Security Regression & Deferred Flags (`audit_log.rs`, `deadman.rs`, `tpm.rs`, `sec_regression.rs`, `just test-deferred`)**:
+  - v1.0 active: SHA-256 hash-chained audit log verified on boot, panic-hotkey / USB-removal Dead-Man's Switch RAM key zeroization, TPM PCR measured boot gate, and F1 adversarial break-attempt regression checks (`Capability`, `.happ` loader, USB firewall, IOMMU DMA isolation, Kill Switch, Duress Boot).
+  - Post-v1.0 Cargo feature flags (tested strictly after v1.0 gates pass via `just test-deferred`): `deferred-wifi` (`iwlwifi.rs` firmware verification), `deferred-cover-traffic` (`telemetry.rs`), `deferred-ml-anomaly` (Ring 3 int8 PyTorch LSTM + N-Gram flag-only service), `deferred-ttd` (`ttd.rs` deterministic syscall/IRQ replay), and `deferred-acoustic-qr` (`acoustic_qr.rs`).

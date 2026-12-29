@@ -20,6 +20,8 @@ pub mod smol_stack;
 pub mod telemetry;
 pub mod wire_leak_probe;
 pub mod wireguard;
+#[cfg(feature = "deferred-acoustic-qr")]
+pub mod acoustic_qr;
 
 use crate::capability::{rights, Capability, CapabilityType};
 use crate::crypto::csprng::HuntCsprng;
@@ -139,6 +141,10 @@ pub fn init_net_and_run_milestone() -> Result<(), &'static str> {
     serial_print("[NET-MILESTONE] App 1 isolated identity routed over Tor/Arti PASSED\n")?;
     serial_print("[NET-MILESTONE] App 2 isolated identity routed over WireGuard + smoltcp PASSED\n")?;
     serial_print("[NET-MILESTONE] Kernel Kill Switch verified (mid-transfer + tunnel-down drop) PASSED\n")?;
+    #[cfg(feature = "deferred-cover-traffic")]
+    telemetry::cover_traffic::verify_cover_traffic_deferred()?;
+    #[cfg(feature = "deferred-acoustic-qr")]
+    acoustic_qr::verify_acoustic_qr_deferred()?;
     serial_print("[NET] ==================================================\n")?;
     Ok(())
 }

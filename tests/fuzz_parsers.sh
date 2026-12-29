@@ -21,6 +21,7 @@ fi
 echo "==> Starting Parser Fuzzing Campaign (${FUZZ_SECONDS}s per target across ${#TARGETS[@]} targets)..."
 for tgt in "${TARGETS[@]}"; do
     echo "  -> Running libFuzzer+ASan target '${tgt}' for ${FUZZ_SECONDS}s..."
+    mkdir -p "fuzz/corpus/${tgt}" "fuzz/artifacts/${tgt}"
     (cd fuzz && cargo +nightly-2024-11-01 fuzz run "${tgt}" -- -max_total_time="${FUZZ_SECONDS}" -print_final_stats=1)
     echo "  [OK] Target '${tgt}' completed ${FUZZ_SECONDS}s with 0 crashes."
 done

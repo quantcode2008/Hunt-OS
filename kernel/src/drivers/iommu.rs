@@ -59,15 +59,16 @@ impl DmaWindow {
 
     /// Validate that a requested DMA address range is strictly confined within this window
     pub fn validate_dma_range(&self, phys_addr: u64, length: u64) -> bool {
-        if !self.is_active {
+        if !self.is_active || length == 0 {
             return false;
         }
-        if let Some(end) = phys_addr.checked_add(length) {
-            let window_end = self.dma_base_phys.saturating_add(self.dma_size_bytes);
-            phys_addr >= self.dma_base_phys && end <= window_end
-        } else {
-            false
-        }
+        let Some(end) = phys_addr.checked_add(length) else {
+            return false;
+        };
+        let Some(window_end) = self.dma_base_phys.checked_add(self.dma_size_bytes) else {
+            return false;
+        };
+        phys_addr >= self.dma_base_phys && end <= window_end
     }
 }
 
@@ -88,7 +89,7 @@ impl IommuManager {
         }
     }
 
-    /// Register an isolated DMA window for an authorized PCI device
+    /// Register an isolated DMA window for an authorized PCI device (rejects overflow & cross-device overlap).
     pub fn register_dma_window(
         &mut self,
         bus: u8,
@@ -98,8 +99,25 @@ impl IommuManager {
         size: u64,
         write_allowed: bool,
     ) -> Result<usize, &'static str> {
+        if size == 0 {
+            return Err("IOMMU DMA window size must be non-zero");
+        }
+        let req_end = base_phys
+            .checked_add(size)
+            .ok_or("IOMMU DMA window physical range overflows u64")?;
         if self.window_count >= self.windows.len() {
             return Err("IOMMU DMA window table exhausted");
+        }
+        for existing in &self.windows[..self.window_count] {
+            if !existing.is_active {
+                continue;
+            }
+            if let Some(ex_end) = existing.dma_base_phys.checked_add(existing.dma_size_bytes) {
+                let overlaps = base_phys < ex_end && req_end > existing.dma_base_phys;
+                if overlaps {
+                    return Err("IOMMU DMA window overlaps existing device domain");
+                }
+            }
         }
         let idx = self.window_count;
         self.windows[idx] = DmaWindow {
@@ -115,6 +133,30 @@ impl IommuManager {
         };
         self.window_count += 1;
         Ok(idx)
+    }
+
+    /// Strictly validate DMA access for a specific PCI device `(bus, dev, func)` and direction.
+    pub fn validate_device_dma(
+        &self,
+        bus: u8,
+        dev: u8,
+        func: u8,
+        phys_addr: u64,
+        length: u64,
+        is_write: bool,
+    ) -> bool {
+        for w in &self.windows[..self.window_count] {
+            if w.is_active
+                && w.pci_bus == bus
+                && w.pci_device == dev
+                && w.pci_function == func
+                && (!is_write || w.is_write_allowed)
+                && w.validate_dma_range(phys_addr, length)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn init(&mut self) -> Result<(), &'static str> {

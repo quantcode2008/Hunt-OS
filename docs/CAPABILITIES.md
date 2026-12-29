@@ -92,7 +92,8 @@ All CNode mutations enforce strict precondition checks (`CapabilityError`):
 
 When loading Ring 3 applications (`kernel/src/app_loader.rs`), `verify_and_inspect_happ` enforces least privilege statically *after* Ed25519 signature verification and *before* Ring 3 ELF mapping:
 - **Maximum Grants**: `cap_count <= 4` slots per manifest.
-- **Forbidden Types for Normal Apps**: `UntypedMemory`, `IOPort`, `IrqHandler`, `TCB`, `CNode`, `PageTable` are rejected (`OverPrivilegedManifest`).
-- **Forbidden Rights Escalation**: Neither `rights::MINT` nor `rights::REVOKE` may be requested in `.happ` app manifests.
+- **Forbidden Types for Normal Apps**: `UntypedMemory`, `PhysicalFrame`, `IOPort`, `IrqHandler`, `TCB`, `CNode`, `PageTable` are rejected (`OverPrivilegedManifest`).
+- **Forbidden Rights Escalation**: Neither `rights::MINT`, `rights::REVOKE`, nor `rights::GRANT` may be requested in `.happ` app manifests (`net_policy` restricted to `0..=2`).
 - **Sensor Isolation**: `allow_camera != 0` or `allow_mic != 0` manifests are refused; runtime sensor syscalls (`SYS_SENSOR_OPEN`) return `-13` (`EACCES`).
 - **Memory Cap**: `max_mem_pages <= 512` (`2 MB` ceiling inside Ring 3 arena `0x00800000..0x00A00000`).
+- **Compositor `.happ` Specialization**: Only `compositor_svc.happ` may be verified via `verify_and_inspect_compositor_happ`, holding strictly `cap_count == 1` (`PhysicalFrame`, `READ | WRITE`, `net_policy == 0`).
