@@ -26,6 +26,7 @@ pub enum WmInputEvent {
     ShortcutWhy,           // F4
     ShortcutRunDoc,        // F5
     ClearTerminal,         // Ctrl+L
+    LauncherToggle,        // Ctrl+Space
     ScrollDelta(i8),       // PgUp / PgDn / Wheel
 }
 
@@ -177,6 +178,7 @@ impl TrustedInputState {
                 return Ok(WmInputEvent::FocusChanged(p));                       // F6
             }
             0x26 if self.ctrl_held && !was_ext => return Ok(WmInputEvent::ClearTerminal), // Ctrl+L
+            0x39 if self.ctrl_held && !was_ext => return Ok(WmInputEvent::LauncherToggle), // Ctrl+Space
             0x23 if self.alt_held && !was_ext => {
                 return Ok(WmInputEvent::FocusChanged(wm.focus_dir(FocusDir::Left)));
             }
@@ -206,12 +208,40 @@ impl TrustedInputState {
 
     /// Update hardware pointer coordinates from 3-byte PS/2 mouse packet (16x16 cursor bounds).
     pub fn process_ps2_mouse_delta(&mut self, pkt: [u8; 3]) -> Result<bool, &'static str> {
+        self.process_ps2_mouse_delta_clamped(pkt, SCREEN_W, SCREEN_H)
+    }
+
+    /// Update hardware pointer coordinates clamped to native framebuffer bounds `(max_w, max_h)`.
+    pub fn process_ps2_mouse_delta_clamped(
+        &mut self,
+        pkt: [u8; 3],
+        max_w: usize,
+        max_h: usize,
+    ) -> Result<bool, &'static str> {
         let ev = parse_mouse_packet(&pkt)?;
-        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, (SCREEN_W - 16) as i32);
-        let ny = (self.cursor_y as i32 - ev.dy as i32).clamp(0, (SCREEN_H - 16) as i32);
+        let bw = max_w.max(16) - 16;
+        let bh = max_h.max(16) - 16;
+        let nx = (self.cursor_x as i32 + ev.dx as i32).clamp(0, bw as i32);
+        let ny = (self.cursor_y as i32 - ev.dy as i32).clamp(0, bh as i32);
         self.cursor_x = nx as usize;
         self.cursor_y = ny as usize;
         Ok(ev.left_button)
+    }
+
+    /// Update hardware pointer directly from VMMouse absolute coordinates (`0..65535`).
+    pub fn process_vmmouse_abs(
+        &mut self,
+        raw_x: u16,
+        raw_y: u16,
+        left_button: bool,
+        max_w: usize,
+        max_h: usize,
+    ) -> bool {
+        let bw = max_w.max(16) - 16;
+        let bh = max_h.max(16) - 16;
+        self.cursor_x = ((raw_x as usize) * max_w.saturating_sub(1) / 65535).min(bw);
+        self.cursor_y = ((raw_y as usize) * max_h.saturating_sub(1) / 65535).min(bh);
+        left_button
     }
 
     /// Update hardware pointer coordinates AND apply `80x60` mouse focus (hover or click inside tile).

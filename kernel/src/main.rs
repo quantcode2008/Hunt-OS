@@ -342,6 +342,9 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
     boot_ui.update_stage(3, gui::boot_screen::BootStageStatus::Done);
     boot_ui.update_stage(4, gui::boot_screen::BootStageStatus::Running);
 
+    // 10b. Verify Hash-Chained Audit Log before launching interactive GUI
+    audit_log::run_audit_log_boot_verification()?;
+
     // 11. Boot to Interactive Shell (`hsh`), Persona Manager, Ring 3 libc-lite & Compositor GUI (<1s Boot-to-Shell)
     gui::run_gui_desktop_milestone()?;
     boot_ui.update_stage(4, gui::boot_screen::BootStageStatus::Done);
@@ -357,9 +360,9 @@ fn kernel_main(boot_info: &BootInfo) -> Result<(), &'static str> {
 
     // 14. Initialize Network Stack (smoltcp), WireGuard, Tor Isolation & Kill Switch Milestone
     net::init_net_and_run_milestone()?;
+    app_loader::run_external_disk_happ_if_present()?;
 
-    // 15. Security Hardening Gate: Hash-Chained Audit Log, Dead-Man's Switch, TPM Measured Boot (+ optional Deferred TTD)
-    audit_log::run_audit_log_boot_verification()?;
+    // 15. Security Hardening Gate: Dead-Man's Switch, TPM Measured Boot (+ optional Deferred TTD)
     deadman::verify_deadman_switch_triggers()?;
     crypto::tpm::verify_tpm_measured_boot(&digest)?;
     #[cfg(feature = "deferred-ttd")]

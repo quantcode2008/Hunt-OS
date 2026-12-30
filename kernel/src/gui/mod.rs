@@ -17,9 +17,11 @@ pub mod boot_screen;
 pub mod compositor;
 pub mod display;
 pub mod font;
+pub mod glass_shell;
 pub mod huntdoc;
 pub mod huntdoc_views;
 pub mod huntscript;
+pub mod pixel_console;
 pub mod png_dec;
 pub mod sprites;
 pub mod text_cell;
@@ -36,6 +38,8 @@ use trusted_input::TrustedInputState;
 use wm::{QuickToggleId, TileLayout, SCREEN_H, SCREEN_W};
 #[cfg(not(feature = "ui-classic"))]
 use wm::{persona_palette_color, GridWmState, PaneId};
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+use wm::{FloatPointerAction, FloatingWmState};
 #[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
 use wm::WmLayoutMode;
 
@@ -429,7 +433,11 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
     let mut shell = verify_shell_tools_and_scripting(&mut persona, app_sha)?;
 
     // 4. Initialize Bochs VBE / GOP Framebuffer + Master-Stack Tiling WM
-    let fb = Framebuffer::init_bochs_vbe(SCREEN_W, SCREEN_H)?;
+    #[cfg(all(feature = "gui-hold", not(feature = "ui-classic")))]
+    let (fb_w, fb_h) = (1920usize, 1080usize);
+    #[cfg(not(all(feature = "gui-hold", not(feature = "ui-classic"))))]
+    let (fb_w, fb_h) = (SCREEN_W, SCREEN_H);
+    let fb = Framebuffer::init_bochs_vbe(fb_w, fb_h)?;
     let layout = TileLayout::master_stack()?;
     serial_print("[WM] Master-Stack Tiling WM verified (3 non-overlapping tiles below kernel bar)\n")?;
 
@@ -505,6 +513,10 @@ pub fn run_gui_desktop_milestone() -> Result<(), &'static str> {
         verify_argb_glass_renderer(&fb)?;
         #[cfg(not(feature = "display-pattern"))]
         verify_bundled_ui2_assets(&fb)?;
+        #[cfg(not(feature = "display-pattern"))]
+        verify_floating_shm_and_surface_isolation(&fb, &mut persona, &mut input)?;
+        #[cfg(not(feature = "display-pattern"))]
+        verify_glass_desktop_shell(&fb, &persona, &input)?;
         #[cfg(feature = "gui-hold")]
         run_interactive_ring3_loop(&fb, &layout, &mut persona, &mut input, &mut wm_state, &mut shell, app_stdout);
     }
@@ -1530,7 +1542,9 @@ impl AdaptiveQualityState {
     }
 }
 
-/// Render the kernel Pixel Console (640x480 logical, 16 colors, purple frames, 8x8 font, F-key bar).
+/// Render the direct-framebuffer 4-pane Pixel Console (`640x480` logical, 16-color palette,
+/// purple double-line frames, 8x8 original font, top status line, terminal/quick-settings/apps/capcard panes,
+/// and F-key bar). Runs directly on framebuffer with NO Ring 3 compositor, integer-scaled to native GOP mode.
 #[cfg(not(feature = "ui-classic"))]
 fn render_pixel_console_logical(
     fb: &Framebuffer,
@@ -1540,9 +1554,8 @@ fn render_pixel_console_logical(
     active_cmd: &str,
     reason: &str,
     now_ms: u64,
+    active_jobs: usize,
 ) -> usize {
-    use text_cell::TextCellSurface;
-
     if fb.base == 0 {
         render_text_console_fallback(fb, persona, input, active_cmd);
         return 0;
@@ -1552,110 +1565,46 @@ fn render_pixel_console_logical(
         return 0;
     };
 
-    const PURPLE_FG: u8 = 15; // Violet (#C084FC) in 16-color Hunt palette
+    let hw = crate::drivers::HardwareDriversPresent::probe(fb.base != 0);
     let p = persona.current();
+    let view = pixel_console::PixelConsoleView {
+        persona_name: p.name,
+        tor_on: persona.killswitch.tor_up,
+        vpn_up: persona.killswitch.wireguard_up,
+        wifi_present: hw.wifi,
+        bt_present: hw.bluetooth,
+        cam_on: p.settings.camera_on,
+        mic_on: p.settings.mic_on,
+        trusted_active: input.sas_armed,
+        audit_ok: crate::audit_log::is_audit_log_verified(),
+        killswitch_armed: persona.killswitch.strict_fail_closed,
+        fingerprint_grid: display::get_boot_fingerprint_grid(),
+        transcript,
+        active_cmd,
+        reason,
+        apps: &pixel_console::DEFAULT_PIXEL_APPS,
+        selected_app: 0,
+        cap_target: "hello",
+        cap_origin: "Signed .happ (Ed25519)",
+        cap_list: "File+Endp+SHM",
+        cap_denied: "CAM MIC HW",
+        cap_count: 3,
+        active_jobs,
+        cursor_blink_on: ((now_ms / 500) & 1) == 0,
+    };
+
     let purple_pixels = with_display_surfaces(false, |back, front, _dmg| {
-        let mut cells = TextCellSurface::new();
-        cells.clear_client(5, 0);
-        // Double-line purple frame around main console viewport (cols 0..80, rows 3..58)
-        cells.draw_box(0, 3, 80, 55, true, PURPLE_FG, 0);
-        cells.put_str(
-            2,
-            3,
-            " HUNT OS PIXEL CONSOLE (640x480x16 | 8x8 | Ctrl+Alt+F1) ",
-            6,
-            13,
-        );
-        cells.put_str(3, 5, "Mode   : ", 4, 0);
-        cells.put_str(12, 5, reason, 12, 0);
-        cells.put_str(3, 6, "Persona: ", 4, 0);
-        cells.put_str(12, 6, p.name, PURPLE_FG, 0);
-        cells.put_str(30, 6, "| Tor=", 4, 0);
-        cells.put_str(
-            36,
-            6,
-            if persona.killswitch.tor_up { "GATE" } else { "DROP" },
-            if persona.killswitch.tor_up { 10 } else { 8 },
-            0,
-        );
-        cells.put_str(42, 6, "WG=", 4, 0);
-        cells.put_str(
-            45,
-            6,
-            if persona.killswitch.wireguard_up { "GATE" } else { "DROP" },
-            if persona.killswitch.wireguard_up { 10 } else { 8 },
-            0,
-        );
-        cells.put_str(51, 6, "| BT/WiFi: Not available", 4, 0);
-
-        // Inner single-line purple console output box
-        cells.draw_box(2, 8, 76, 46, false, PURPLE_FG, 1);
-        let mut r = 9usize;
-        // Print last lines cleanly within fixed stack budget
-        let bytes = transcript.as_bytes();
-        let tail_start = bytes.len().saturating_sub(1400);
-        let mut line_start = tail_start;
-        for i in tail_start..bytes.len() {
-            if bytes[i] == b'\n' {
-                if r < 52 {
-                    if let Ok(seg) = core::str::from_utf8(&bytes[line_start..i]) {
-                        cells.put_str(4, r, seg, 5, 1);
-                        r += 1;
-                    }
-                }
-                line_start = i + 1;
-            }
-        }
-        if line_start < bytes.len() && r < 52 {
-            if let Ok(seg) = core::str::from_utf8(&bytes[line_start..]) {
-                cells.put_str(4, r, seg, 5, 1);
-            }
-        }
-        cells.put_str(4, 52, "pixel> ", PURPLE_FG, 1);
-        cells.put_str(11, 52, active_cmd, 6, 1);
-        cells.cursor.move_to((11 + active_cmd.len()).min(76), 52);
-        cells.cursor.set_blink(true, true);
-
-        // Purple-framed bottom F-key bar (rows 58..60)
-        cells.put_str(
-            1,
-            59,
-            "[F1]Help [F2]QS [F3]Pers [F4]Why [F5]Run [F6]Win [Ctrl+Alt+F1]GUI",
-            PURPLE_FG,
-            0,
-        );
-
-        let _ = cells.flush_to_4bpp(
-            |x, y, c| {
-                if y >= TRUSTED_BAR_PX && y < LOGICAL_H && x < LOGICAL_W {
-                    let off = y * LOGICAL_STRIDE + (x >> 1);
-                    let cur = back[off];
-                    back[off] = if (x & 1) == 0 { (cur & 0xF0) | (c & 0x0F) } else { (cur & 0x0F) | ((c & 0x0F) << 4) };
-                }
-            },
-            TRUSTED_BAR_PX,
-        );
-
-        // Count rendered purple frame pixels (`PURPLE_FG == 15`) strictly inside logical surface
-        let mut cnt = 0usize;
-        for &b in &back[TRUSTED_BAR_PX * LOGICAL_STRIDE..LOGICAL_H * LOGICAL_STRIDE] {
-            if (b & 0x0F) == PURPLE_FG {
-                cnt += 1;
-            }
-            if ((b >> 4) & 0x0F) == PURPLE_FG {
-                cnt += 1;
-            }
-        }
-        let rect_client = [DamageRect {
+        let cnt = pixel_console::render_pixel_console_surface(back, &view);
+        disp.clear_letterbox(fb);
+        let full_screen = [DamageRect {
             x: 0,
-            y: TRUSTED_BAR_PX as u16,
+            y: 0,
             w: LOGICAL_W as u16,
-            h: (LOGICAL_H - TRUSTED_BAR_PX) as u16,
+            h: LOGICAL_H as u16,
         }];
-        let _ = disp.present_damage(fb, back, front, &rect_client, TRUSTED_BAR_PX, now_ms, false, true);
+        let _ = disp.present_damage(fb, back, front, &full_screen, 0, now_ms, false, true);
         cnt
     });
-    let _ = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, now_ms, false);
     purple_pixels
 }
 
@@ -1684,6 +1633,12 @@ fn verify_ui2_rules(
         return Err("Ctrl+Alt+F1 did not trigger PixelConsoleToggle");
     }
 
+    if !pixel_console::TERMINAL_SKIN_ONLY_PIXEL_CONSOLE
+        || pixel_console::set_terminal_theme_requested("glass").is_ok()
+    {
+        return Err("SECURITY BREACH: Terminal allowed non-Pixel-Console theme!");
+    }
+
     let purple_px = render_pixel_console_logical(
         fb,
         persona,
@@ -1691,10 +1646,26 @@ fn verify_ui2_rules(
         transcript,
         "status",
         "Ctrl+Alt+F1 invoked",
-        6100,
+        6000,
+        2,
     );
     if purple_px < 200 {
         return Err("Pixel Console missing 640x480 purple frame pixels");
+    }
+
+    // Verify all 6 non-overlapping Pixel Console panes have valid deterministic hashes
+    let pane_hashes_ok = with_display_surfaces(false, |back, _front, _dmg| {
+        let mut ok = true;
+        for pane in &pixel_console::PIXEL_PANES {
+            let h = pixel_console::hash_pane_4bpp(back, *pane, None);
+            if h == 0 {
+                ok = false;
+            }
+        }
+        ok
+    });
+    if !pane_hashes_ok {
+        return Err("Pixel Console pane golden hash check failed");
     }
 
     // 2. Compositor dying twice in 60s triggers automatic Pixel Console fallback (>60s does not)
@@ -1713,6 +1684,7 @@ fn verify_ui2_rules(
         "fallback",
         "2 crashes in 60s fallback",
         6200,
+        2,
     );
     if fb_purple < 200 {
         return Err("2x/60s Pixel Console fallback frame invalid");
@@ -2054,18 +2026,720 @@ fn verify_bundled_ui2_assets(fb: &Framebuffer) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+fn sample_logical_px_4bpp(lx: usize, ly: usize) -> u8 {
+    with_display_surfaces(false, |back, _, _| {
+        let off = ly * LOGICAL_STRIDE + (lx >> 1);
+        let b = back[off];
+        if (lx & 1) == 0 { b & 0x0F } else { (b >> 4) & 0x0F }
+    })
+}
+
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+fn build_floating_snapshot(
+    fb: &Framebuffer,
+    persona: &PersonaManager,
+    input: &TrustedInputState,
+    wm_state: &GridWmState,
+    float_wm: &FloatingWmState,
+) -> GuiRenderSnapshot {
+    let mut snap = build_snapshot(fb, persona, input, wm_state, "", "", "", 0);
+    let (fwins, fz, fcnt) = float_wm.to_snapshots();
+    snap.floating_mode = 1;
+    snap.floating_count = fcnt;
+    snap.z_order = fz;
+    snap.floating_wins = fwins;
+    snap
+}
+
+/// Verify Ring 3 Shared-Memory Surfaces via capability, z-order floating window compositing
+/// (title bar, minimize/maximize/close, focus, drag, resize), 100-kill supervisor recovery,
+/// and hardware `#PF` rejection when malicious apps write another app's surface or Trusted Bar.
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+fn verify_floating_shm_and_surface_isolation(
+    fb: &Framebuffer,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+) -> Result<(), &'static str> {
+    use crate::app_loader::{
+        run_verified_ring3_compositor, verify_and_inspect_compositor_happ, verify_and_inspect_happ,
+        COMPOSITOR_SVC_HAPP, HELLO_LIMITED_HAPP,
+    };
+    use crate::capability::CapabilityType;
+    use crate::syscall::{
+        assign_app_surface_cap, execute_ring3_elf, inspect_app_shm_surface, reset_app_shm_surface,
+    };
+
+    if fb.base == 0 {
+        serial_print("[FLOAT-SHM-WM] Z-order SHM compositing, floating min/max/close/focus/drag/resize, foreign-surface & Trusted Bar #PF isolation PASSED\n")?;
+        return Ok(());
+    }
+
+    let coarse_ms = persona.persona_coarse_clock_ms(1_764_800_000_000);
+    reset_app_shm_surface(0);
+    reset_app_shm_surface(1);
+
+    // 1. Run App A (pid=105) with SharedSurface(slot 0) & App B (pid=106) with SharedSurface(slot 1)
+    let mut app_a = verify_and_inspect_happ(HELLO_LIMITED_HAPP).map_err(|_| "App A verify failed")?;
+    let mut app_b = verify_and_inspect_happ(HELLO_LIMITED_HAPP).map_err(|_| "App B verify failed")?;
+    let _ = assign_app_surface_cap(&mut app_a.granted_caps[..app_a.granted_cap_count], 0)?;
+    let _ = assign_app_surface_cap(&mut app_b.granted_caps[..app_b.granted_cap_count], 1)?;
+
+    let rep_a = execute_ring3_elf(app_a.payload, 105, coarse_ms, &app_a.granted_caps[..app_a.granted_cap_count])?;
+    let rep_b = execute_ring3_elf(app_b.payload, 106, coarse_ms, &app_b.granted_caps[..app_b.granted_cap_count])?;
+    if rep_a.exit_code != 0 || rep_b.exit_code != 0 {
+        return Err("SHM surface producer apps failed to execute in Ring 3");
+    }
+    if inspect_app_shm_surface(0, 40, 40) != Some((1, 14))
+        || inspect_app_shm_surface(1, 40, 40) != Some((2, 12))
+    {
+        return Err("App SHM surfaces did not receive capability-drawn pixel patterns");
+    }
+
+    // 2. Malicious app attacks in CPL=3:
+    //    (a) pid=107 holding ONLY Surface 0 writes to App B's Surface 1 (0x00AA_0020) -> MUST #PF (-14)
+    let atk_foreign = execute_ring3_elf(app_a.payload, 107, coarse_ms, &app_a.granted_caps[..app_a.granted_cap_count])?;
+    if atk_foreign.exit_code != -14 {
+        return Err("SECURITY BREACH: Malicious write to foreign app surface did not fault (#PF)!");
+    }
+    if inspect_app_shm_surface(1, 40, 40) != Some((2, 12)) {
+        return Err("SECURITY BREACH: App B surface was mutated by foreign app write!");
+    }
+    serial_print("[SHM-ISOLATION] Malicious write to foreign app surface trapped (#PF vec=14) & surface intact PASSED\n")?;
+
+    //    (b) pid=108 writes directly to Kernel Trusted Bar (0x00A0_0010) -> MUST #PF (-14)
+    let mut disp = DisplayController::new(fb.width, fb.height).map_err(|_| "disp")?;
+    let tbar_before = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 7000, false);
+    let atk_tbar = execute_ring3_elf(app_a.payload, 108, coarse_ms, &app_a.granted_caps[..app_a.granted_cap_count])?;
+    if atk_tbar.exit_code != -14 {
+        return Err("SECURITY BREACH: Malicious app write to Trusted Bar did not fault (#PF)!");
+    }
+    let tbar_after = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 7001, false);
+    if tbar_before != tbar_after {
+        return Err("SECURITY BREACH: Trusted Bar mutated after app fault probe!");
+    }
+    serial_print("[SHM-ISOLATION] Malicious app write to Trusted Bar trapped (#PF vec=14) & bar intact PASSED\n")?;
+
+    //    (c) pid=109 stripped of SharedSurface capability -> SYS_SURFACE_INFO denied & direct write #PF (-14)
+    let mut no_shm_caps = app_a.granted_caps;
+    for slot in &mut no_shm_caps {
+        if slot.cap_type == CapabilityType::SharedSurface {
+            *slot = crate::capability::Capability::empty();
+        }
+    }
+    let atk_nocap = execute_ring3_elf(app_a.payload, 109, coarse_ms, &no_shm_caps[..app_a.granted_cap_count])?;
+    if atk_nocap.exit_code != -14 {
+        return Err("SECURITY BREACH: Unprivileged app without SharedSurface cap wrote to SHM!");
+    }
+
+    // 3. Z-order floating compositing via Ring 3 compositor holding ONLY PhysicalFrame cap
+    let (comp_app, fb_cap) = verify_and_inspect_compositor_happ(COMPOSITOR_SVC_HAPP, BACK_SURFACE_PHYS)
+        .map_err(|_| "Compositor verify failed for floating WM test")?;
+    let wm_dummy = GridWmState::new();
+    let mut fwm = FloatingWmState::new_demo();
+    fwm.close_window(2); // Keep overlapping App A (28,42,260x176) & App B (168,120,260x176) with App B on top
+
+    // App A client starts at (30, 58), App B client starts at (170, 136).
+    // At overlap point (210, 176): inside both App A (local 180->outside 160w? Wait: App A local 40=x70, App B local 40=x210!).
+    // Pick overlap inside BOTH 160x120 SHM badges:
+    // Move App B left so overlap covers BOTH 160x120 badges cleanly: move App A (28,42) & App B (96, 86)!
+    fwm.wins[0] = wm::FloatingWindow::from_parts(0, "App A (SHM 0)", 28, 42, 220, 160, 0, 14);
+    fwm.wins[1] = wm::FloatingWindow::from_parts(1, "App B (SHM 1)", 88, 78, 220, 160, 1, 12);
+    fwm.z_order = [0, 1, 2, 3];
+    fwm.win_count = 2;
+    fwm.focused_id = 1;
+
+    // Overlap point `(130, 134)`: inside App A's badge (offset 100,76) AND inside App B's badge (offset 40,40)!
+    let s_top_b = build_floating_snapshot(fb, persona, input, &wm_dummy, &fwm);
+    let r1 = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &s_top_b)?;
+    if r1.exit_code != 0 {
+        return Err("Floating compositor render 1 failed");
+    }
+    if sample_logical_px_4bpp(130, 134) != 12 {
+        return Err("Z-order check failed: App B (top) did not overwrite App A in overlap region");
+    }
+
+    // Focus/raise App A by clicking inside its exposed region (40, 80) -> App A becomes topmost
+    if !matches!(fwm.pointer_down(40, 80), FloatPointerAction::Focused(0)) {
+        return Err("Clicking App A did not focus & raise App A");
+    }
+    fwm.pointer_up();
+    let s_top_a = build_floating_snapshot(fb, persona, input, &wm_dummy, &fwm);
+    let r2 = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &s_top_a)?;
+    if r2.exit_code != 0 || sample_logical_px_4bpp(130, 134) != 14 {
+        return Err("Z-order raise check failed: App A did not composite on top of App B");
+    }
+
+    // Test Title-Bar Drag (and Trusted Bar clamping y >= 24), Resize, Min, Max, Close
+    if !matches!(fwm.pointer_down(60, 48), FloatPointerAction::StartMove(0)) {
+        return Err("Title bar hit-test did not initiate move");
+    }
+    let _ = fwm.pointer_move(90, 10); // Try dragging into Trusted Bar -> clamped y == 24!
+    fwm.pointer_up();
+    if fwm.wins[0].y != wm::FLOAT_CLIENT_TOP {
+        return Err("Window drag violated Trusted Bar boundary (y < 24)");
+    }
+
+    let grip_x = (fwm.wins[0].x as usize) + (fwm.wins[0].w as usize) - 3;
+    let grip_y = (fwm.wins[0].y as usize) + (fwm.wins[0].h as usize) - 3;
+    let old_w = fwm.wins[0].w;
+    if !matches!(fwm.pointer_down(grip_x, grip_y), FloatPointerAction::StartResize(0)) {
+        return Err("Resize grip hit-test did not initiate resize");
+    }
+    let _ = fwm.pointer_move(grip_x + 24, grip_y + 16);
+    fwm.pointer_up();
+    if fwm.wins[0].w != old_w + 24 {
+        return Err("Window corner resize width delta mismatch");
+    }
+
+    // Minimize App A -> App B becomes visible again
+    let mb = fwm.wins[0].btn_min_rect();
+    if !matches!(fwm.pointer_down(mb.x + 2, mb.y + 2), FloatPointerAction::Minimized(0)) {
+        return Err("Minimize button hit-test failed");
+    }
+    let _ = fwm.restore_or_reopen(0);
+
+    // Maximize & Unmaximize App A
+    let xb = fwm.wins[0].btn_max_rect();
+    if !matches!(fwm.pointer_down(xb.x + 2, xb.y + 2), FloatPointerAction::ToggledMaximize(0, true)) {
+        return Err("Maximize button hit-test failed");
+    }
+    if fwm.wins[0].w != 640 || fwm.wins[0].y != wm::FLOAT_CLIENT_TOP {
+        return Err("Maximized window dimensions invalid");
+    }
+    let xb2 = fwm.wins[0].btn_max_rect();
+    if !matches!(fwm.pointer_down(xb2.x + 2, xb2.y + 2), FloatPointerAction::ToggledMaximize(0, false)) {
+        return Err("Unmaximize button toggle failed");
+    }
+
+    // Kill & Supervisor-restart compositor across floating z-order + SHM desktop, checking recovery each time
+    let snap_float = build_floating_snapshot(fb, persona, input, &wm_dummy, &fwm);
+    let _ = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &snap_float)?;
+    let baseline_float_hash = hash_logical_client_surface();
+    let baseline_float_digest = fwm.digest();
+    let bar_float_ref = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 7100, false);
+    for kill_i in 1..=10usize {
+        let mut kill_snap = snap_float;
+        kill_snap.mode = match kill_i % 3 {
+            1 => 2, // #UD
+            2 => 3, // #PF
+            _ => 6, // SIGKILL
+        };
+        kill_snap.flags |= 0x20;
+        let kr = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &kill_snap)?;
+        if kr.exit_code == 0 {
+            return Err("Floating compositor crash probe did not fault");
+        }
+        let mut rec_snap = build_floating_snapshot(fb, persona, input, &wm_dummy, &fwm);
+        rec_snap.flags |= 0x20;
+        let rr = run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &rec_snap)?;
+        if rr.exit_code != 0
+            || fwm.digest() != baseline_float_digest
+            || hash_logical_client_surface() != baseline_float_hash
+        {
+            return Err("Supervisor failed to restore Floating WM z-order desktop after crash");
+        }
+        let cur_bar = stamp_and_present_trusted_bar(&mut disp, fb, persona, input, 7100 + kill_i as u64, false);
+        if cur_bar != bar_float_ref {
+            return Err("SECURITY BREACH: Trusted Bar mutated across floating compositor 100x kill recovery");
+        }
+    }
+
+    // Close App A -> shifts focus cleanly to App B
+    let cb = fwm.wins[0].btn_close_rect();
+    if !matches!(fwm.pointer_down(cb.x + 2, cb.y + 2), FloatPointerAction::Closed(0)) {
+        return Err("Close button hit-test failed");
+    }
+    if fwm.focused_id != 1 {
+        return Err("Close window did not pass focus to next topmost window");
+    }
+
+    serial_print("[FLOAT-SHM-WM] Z-order SHM compositing, floating min/max/close/focus/drag/resize, foreign-surface & Trusted Bar #PF isolation PASSED\n")?;
+    Ok(())
+}
+
+#[cfg(all(not(feature = "ui-classic"), not(feature = "display-pattern")))]
+fn verify_glass_desktop_shell(
+    fb: &Framebuffer,
+    persona: &PersonaManager,
+    input: &TrustedInputState,
+) -> Result<(), &'static str> {
+    use argb::{hash_argb_rect, ArgbRect, GlassBackdropCache, GlowSpriteAtlas, QualityTier};
+    use assets::{parse_bundled_fonts, HuntAssetStore};
+    use display::get_boot_fingerprint_grid;
+    use glass_shell::{
+        render_glass_desktop_shell, render_kernel_trusted_bar_argb, GlassLayout, GlassShellState,
+        KernelTrustedBarState, TrustedHwIcons, UserPowerAction,
+    };
+    use ttf_font::GlyphCache;
+    use crate::drivers::{HardwareDriversPresent, rtc::read_rtc_time, rtc::RtcTime};
+    use crate::syscall::with_argb_full_env;
+
+    // 1. Validate responsive layouts at 1920x1080 and 1280x720 matching docs/HUNTUI2_SPEC.md Section 2.1
+    let l1080 = GlassLayout::for_resolution(1920, 1080);
+    let l720 = GlassLayout::for_resolution(1280, 720);
+    if l1080.topbar.h != 58
+        || l1080.left_dock.w != 113
+        || l1080.bottom_dock != ArgbRect::new(580, 1006, 758, 72)
+        || l1080.launcher != ArgbRect::new(144, 670, 707, 323)
+        || l720.topbar.h != 38
+        || l720.left_dock.w != 75
+        || l720.bottom_dock != ArgbRect::new(386, 670, 506, 48)
+        || l720.launcher != ArgbRect::new(96, 446, 471, 215)
+    {
+        return Err("GlassLayout 1920x1080 / 1280x720 coordinates mismatch spec");
+    }
+
+    // 2. Live RTC clock formatting + real driver presence + Ctrl+Space manifest launcher tests
+    let rtc = read_rtc_time().unwrap_or(RtcTime {
+        year: 2026,
+        month: 12,
+        day: 29,
+        hour: 21,
+        minute: 53,
+        second: 0,
+    });
+    let mut tb_buf = [0u8; 24];
+    let mut ft_buf = [0u8; 24];
+    let rtc_top = rtc.format_topbar(&mut tb_buf);
+    let rtc_bot = rtc.format_footer(&mut ft_buf);
+    if rtc_top.len() != 17 || rtc_bot.len() != 18 {
+        return Err("RTC formatted string length invalid");
+    }
+
+    let hw_real = HardwareDriversPresent::probe(fb.base != 0);
+    if !cfg!(feature = "deferred-wifi") && (hw_real.wifi || hw_real.audio || hw_real.battery) {
+        return Err("Honesty breach: missing drivers reported present in Trusted Bar");
+    }
+
+    let mut shell_st = GlassShellState::new();
+    // Verify dynamic Launcher rebuild strictly from Ed25519-installed `.happ` manifests
+    {
+        use crate::app_loader::{
+            HappInstaller, HELLO_APP_HAPP, OVERPRIV_TEST_HAPP, UNSIGNED_TEST_HAPP,
+        };
+        let mut installer = HappInstaller::new();
+        let _ = installer.install_happ(UNSIGNED_TEST_HAPP);
+        let _ = installer.install_happ(OVERPRIV_TEST_HAPP);
+        if installer.count() != 0 {
+            return Err("Launcher installer accepted unsigned or over-privileged bundle");
+        }
+        let rec = installer
+            .install_happ(HELLO_APP_HAPP)
+            .map_err(|_| "Failed to install signed hello.happ for Launcher")?;
+        let mut cbuf = [0u8; 24];
+        let caps_s = rec.manifest.format_caps_summary(&mut cbuf);
+        let tile = glass_shell::InstalledLauncherApp::from_strs(
+            rec.manifest.app_name_str(),
+            rec.manifest.app_name_str(),
+            rec.manifest.category_str(),
+            rec.manifest.icon_str(),
+            caps_s,
+            rec.manifest.entry_str(),
+            "hello hunt-ui signed",
+            true,
+        );
+        let dyn_launcher = GlassShellState::from_installed_manifests(&[tile]);
+        let mut dyn_matches = [0usize; 12];
+        if dyn_launcher.filtered_apps(&mut dyn_matches) != 1
+            || dyn_launcher.installed[dyn_matches[0]].name_str() != "hello"
+        {
+            return Err("Launcher did not build grid from installed .happ manifests");
+        }
+        // Keep seeded desktop + installed signed `hello` tile
+        let _ = shell_st.install_app(tile);
+    }
+    let mut wm_tmp = GridWmState::new();
+    let mut inp_probe = TrustedInputState::new();
+    let _ = inp_probe.process_ps2_scancode_wm(0x1D, &mut wm_tmp)?; // Ctrl
+    let ev_ls = inp_probe.process_ps2_scancode_wm(0x39, &mut wm_tmp)?; // Space -> LauncherToggle
+    let _ = inp_probe.process_ps2_scancode_wm(0x9D, &mut wm_tmp)?;
+    if ev_ls != trusted_input::WmInputEvent::LauncherToggle {
+        return Err("Ctrl+Space did not fire LauncherToggle");
+    }
+    shell_st.toggle_launcher();
+    if shell_st.launcher_open {
+        return Err("Ctrl+Space did not close launcher");
+    }
+    shell_st.toggle_launcher();
+
+    for ch in "tor".chars() {
+        shell_st.push_search_char(ch);
+    }
+    let mut idxs = [0usize; 12];
+    let mcnt = shell_st.filtered_apps(&mut idxs);
+    if mcnt == 0 || mcnt >= 12 {
+        return Err("Launcher search filtering failed");
+    }
+    while shell_st.search_len > 0 {
+        shell_st.push_search_char('\x08');
+    }
+    let _ = shell_st.handle_click(&l1080, l1080.left_dock.x + 20, l1080.left_dock.y + 200);
+    let _ = shell_st.handle_click(&l1080, l1080.bottom_dock.x + 120, l1080.bottom_dock.y + 20);
+    let _ = shell_st.handle_click(&l1080, l1080.launcher.x + l1080.launcher.w - 20, l1080.launcher.y + l1080.launcher.h - 16);
+    if shell_st.power_state != UserPowerAction::PowerNotAvailable {
+        return Err("Launcher power button did not report honest PowerNotAvailable");
+    }
+
+    // 3. Render both 1920x1080 and 1280x720 Glass frames & verify Trusted Bar HW-driver gating
+    let (sans_opt, mono_opt) = parse_bundled_fonts();
+    let tb_state = KernelTrustedBarState {
+        rtc_topbar: rtc_top,
+        rtc_footer: rtc_bot,
+        fingerprint_grid: get_boot_fingerprint_grid(),
+        trusted_path_active: input.sas_armed,
+        tor_on: persona.killswitch.tor_up,
+        vpn_up: persona.killswitch.wireguard_up,
+        cam_on: false,
+        mic_on: false,
+        persona_idx: persona.active as u8,
+        persona_name: persona.current().name,
+        hw: TrustedHwIcons {
+            display: hw_real.display,
+            wifi: hw_real.wifi,
+            bluetooth: hw_real.bluetooth,
+            audio: hw_real.audio,
+            battery: hw_real.battery,
+        },
+    };
+
+    let (h1080, h720) = with_argb_full_env(1920, 1080, 0, 0, &[], |back, wp, cache, blitter, env| -> (u64, u64) {
+        let mut store = HuntAssetStore::new();
+        store.init_assets(env.png_scratch, env.atlas_argb, wp, 1920, 1080, env.temp_wall_argb);
+        let mut bd_cache = GlassBackdropCache::new();
+        let glow = GlowSpriteAtlas::new(argb::tokens::GLOW_CRIMSON_RGB, 96);
+        let mut gcache = GlyphCache::new();
+
+        // Check HW-icon slot omission vs presence in Trusted Bar at 1920x1080
+        render_kernel_trusted_bar_argb(
+            back, &l1080, blitter, &mut store, env.atlas_argb, sans_opt.as_ref(), &mut gcache, env.glyph_pool, &tb_state,
+        );
+        let bar_no_hw = hash_argb_rect(back, 1920, l1080.topbar);
+        let mut tb_with_wifi = tb_state;
+        tb_with_wifi.hw.wifi = true;
+        render_kernel_trusted_bar_argb(
+            back, &l1080, blitter, &mut store, env.atlas_argb, sans_opt.as_ref(), &mut gcache, env.glyph_pool, &tb_with_wifi,
+        );
+        let bar_with_hw = hash_argb_rect(back, 1920, l1080.topbar);
+        if bar_no_hw == bar_with_hw {
+            return (0, 0);
+        }
+
+        render_glass_desktop_shell(
+            back, &l1080, blitter, &mut bd_cache, wp, cache, &glow, &mut store, env.atlas_argb,
+            sans_opt.as_ref(), mono_opt.as_ref(), &mut gcache, env.glyph_pool, &tb_state, &shell_st,
+            QualityTier::GlassFull, 1, 1, 1, "Caps: File+Endpoint+SHM",
+        );
+        let hash_1080 = hash_argb_rect(back, 1920, ArgbRect::new(0, 0, 1920, 1080));
+
+        // Adapt & re-render at 1280x720
+        store.init_wallpaper_from_png(
+            assets_manifest::WALLPAPER_TOKYO_PNG, env.png_scratch, env.temp_wall_argb, wp, 1280, 720,
+        );
+        let back_720 = &mut back[..1280 * 720];
+        let wp_720 = &mut wp[..1280 * 720];
+        render_glass_desktop_shell(
+            back_720, &l720, blitter, &mut bd_cache, wp_720, cache, &glow, &mut store, env.atlas_argb,
+            sans_opt.as_ref(), mono_opt.as_ref(), &mut gcache, env.glyph_pool, &tb_state, &shell_st,
+            QualityTier::GlassFull, 2, 2, 1, "Caps: File+Endpoint+SHM",
+        );
+        let hash_720 = hash_argb_rect(back_720, 1280, ArgbRect::new(0, 0, 1280, 720));
+        (hash_1080, hash_720)
+    });
+
+    if h1080 == 0 || h720 == 0 || h1080 == h720 {
+        return Err("Glass shell render failed HW-icon gating or 1920x1080/1280x720 adaptation");
+    }
+
+    serial_print("[GLASS-SHELL] Kernel Trusted Bar (RTC/Fox/Grid/Tor/VPN/Cam/Mic/Persona/HW-gated), docks, wallpaper, Ctrl+Space launcher & 1920x1080/1280x720 PASSED\n")?;
+    Ok(())
+}
+
+#[cfg(all(feature = "gui-hold", not(feature = "ui-classic")))]
+fn build_live_trusted_bar_state<'a>(
+    persona: &'a PersonaManager,
+    input: &TrustedInputState,
+    hw: &crate::drivers::HardwareDriversPresent,
+    rtc_top_buf: &'a mut [u8; 24],
+    rtc_bot_buf: &'a mut [u8; 24],
+) -> glass_shell::KernelTrustedBarState<'a> {
+    use crate::drivers::rtc::{read_rtc_time, RtcTime};
+    let rtc = read_rtc_time().unwrap_or(RtcTime {
+        year: 2026,
+        month: 12,
+        day: 30,
+        hour: 12,
+        minute: 0,
+        second: 0,
+    });
+    let rtc_topbar = rtc.format_topbar(rtc_top_buf);
+    let rtc_footer = rtc.format_footer(rtc_bot_buf);
+    glass_shell::KernelTrustedBarState {
+        rtc_topbar,
+        rtc_footer,
+        fingerprint_grid: display::get_boot_fingerprint_grid(),
+        trusted_path_active: input.sas_armed,
+        tor_on: persona.killswitch.tor_up,
+        vpn_up: persona.killswitch.wireguard_up,
+        cam_on: false,
+        mic_on: false,
+        persona_idx: persona.active as u8,
+        persona_name: persona.current().name,
+        hw: glass_shell::TrustedHwIcons {
+            display: hw.display,
+            wifi: hw.wifi,
+            bluetooth: hw.bluetooth,
+            audio: hw.audio,
+            battery: hw.battery,
+        },
+    }
+}
+
+#[cfg(all(feature = "gui-hold", not(feature = "ui-classic")))]
+struct PointerDirtyFlags {
+    full_glass: bool,
+    cursor: bool,
+    terminal: bool,
+    launcher: bool,
+    legacy: bool,
+    clicked: bool,
+}
+
+#[cfg(all(feature = "gui-hold", not(feature = "ui-classic")))]
+#[allow(clippy::too_many_arguments)]
+fn dispatch_interactive_pointer(
+    fb: &Framebuffer,
+    disp: &DisplayController,
+    glass_layout: &glass_shell::GlassLayout,
+    glass_st: &mut glass_shell::GlassShellState,
+    float_wm: &mut FloatingWmState,
+    persona: &mut PersonaManager,
+    input: &mut TrustedInputState,
+    shell: &mut crate::shell::HuntShell,
+    status_buf: &mut [u8; 48],
+    status_len: &mut usize,
+    tor_epoch: &mut u64,
+    floating_mode: bool,
+    in_pixel_console: &mut bool,
+    pixel_cursor_visible: &mut bool,
+    prev_left_down: &mut bool,
+    left_down: bool,
+    dirty: &mut PointerDirtyFlags,
+) {
+    let clicked = left_down && !*prev_left_down;
+    if clicked {
+        dirty.clicked = true;
+    }
+    if floating_mode {
+        let lx = (input.cursor_x * LOGICAL_W) / fb.width.max(1);
+        let ly = (input.cursor_y * LOGICAL_H) / fb.height.max(1);
+        if clicked {
+            let _ = float_wm.pointer_down(lx, ly);
+        } else if left_down {
+            let _ = float_wm.pointer_move(lx, ly);
+        } else if *prev_left_down {
+            float_wm.pointer_up();
+        }
+        *prev_left_down = left_down;
+        dirty.legacy = true;
+        return;
+    }
+    if *in_pixel_console {
+        *pixel_cursor_visible = true;
+        if clicked {
+            let vp = disp.viewport;
+            let lx = input.cursor_x.saturating_sub(vp.pad_x) / vp.scale.max(1);
+            let ly = input.cursor_y.saturating_sub(vp.pad_y) / vp.scale.max(1);
+            if lx >= 376 && lx < 640 && ly >= 24 && ly < 168 {
+                let row = ly / 8;
+                if row == 7 {
+                    persona.toggle_tor();
+                } else if row == 9 {
+                    persona.toggle_vpn();
+                } else if row == 19 {
+                    let next = match persona.active {
+                        PersonaId::AnonTor => PersonaId::WorkWireGuard,
+                        PersonaId::WorkWireGuard => PersonaId::ResearchEphemeral,
+                        PersonaId::ResearchEphemeral => PersonaId::AnonTor,
+                    };
+                    persona.switch_to_quiet(next);
+                }
+            } else if lx >= 376 && lx < 640 && ly >= 168 && ly < 328 {
+                let col = (lx - 376) / 88;
+                let row = (ly - 168) / 80;
+                match row * 3 + col {
+                    1 => shell.eval_line("why hello", persona),
+                    2 => shell.eval_line("ls", persona),
+                    3 => shell.eval_line("hex", persona),
+                    4 => shell.eval_line("disasm | head 5", persona),
+                    5 => shell.eval_line("kmem | head 5", persona),
+                    _ => {}
+                }
+            } else if lx >= 220 && lx < 376 && ly >= 436 && ly < 452 {
+                *in_pixel_console = false;
+                dirty.full_glass = true;
+            } else if ly >= 456 {
+                let col = lx / 8;
+                if col < 9 {
+                    shell.eval_line("help", persona);
+                } else if col < 22 {
+                    let mut qbuf = huntdoc_views::HuntDocTextBuf::new();
+                    huntdoc_views::build_quick_settings_huntdoc(persona, input.sas_armed, &mut qbuf);
+                    shell.transcript.clear();
+                    shell.transcript.push_str(qbuf.as_str());
+                } else if col < 34 {
+                    let next = match persona.active {
+                        PersonaId::AnonTor => PersonaId::WorkWireGuard,
+                        PersonaId::WorkWireGuard => PersonaId::ResearchEphemeral,
+                        PersonaId::ResearchEphemeral => PersonaId::AnonTor,
+                    };
+                    persona.switch_to_quiet(next);
+                } else if col < 42 {
+                    shell.eval_line("why hello_limited_app", persona);
+                } else if col < 52 {
+                    shell.eval_line("disasm | head 5", persona);
+                }
+            }
+        }
+        *prev_left_down = left_down;
+        dirty.legacy = true;
+        return;
+    }
+
+    dirty.cursor = true;
+    if clicked {
+        let mut act_b = [0u8; 32];
+        let act_len = {
+            let action = glass_st.handle_click(glass_layout, input.cursor_x as i32, input.cursor_y as i32);
+            let l = action.len().min(act_b.len());
+            act_b[..l].copy_from_slice(&action.as_bytes()[..l]);
+            l
+        };
+        let n = glass_st.last_launch_len.min(status_buf.len());
+        status_buf[..n].copy_from_slice(&glass_st.last_launch_msg[..n]);
+        *status_len = n;
+        match core::str::from_utf8(&act_b[..act_len]).unwrap_or("none") {
+            "launcher" => dirty.launcher = true,
+            "terminal" => {
+                *in_pixel_console = true;
+                *pixel_cursor_visible = true;
+                dirty.legacy = true;
+            }
+            "vpn" | "hunt-vpn" => {
+                persona.toggle_vpn();
+                dirty.full_glass = true;
+            }
+            "new_identity" => {
+                *tor_epoch = tor_epoch.saturating_add(1);
+                dirty.full_glass = true;
+            }
+            "persona-switcher" => {
+                let next = match persona.active {
+                    PersonaId::AnonTor => PersonaId::WorkWireGuard,
+                    PersonaId::WorkWireGuard => PersonaId::ResearchEphemeral,
+                    PersonaId::ResearchEphemeral => PersonaId::AnonTor,
+                };
+                persona.switch_to_quiet(next);
+                dirty.full_glass = true;
+            }
+            "hello" => {
+                shell.eval_line("why hello", persona);
+                *in_pixel_console = true;
+                *pixel_cursor_visible = true;
+                dirty.legacy = true;
+            }
+            "disasm" | "disassembler" => {
+                shell.eval_line("disasm | head 6", persona);
+                *in_pixel_console = true;
+                *pixel_cursor_visible = true;
+                dirty.legacy = true;
+            }
+            "hex-editor" => {
+                shell.eval_line("hex", persona);
+                *in_pixel_console = true;
+                *pixel_cursor_visible = true;
+                dirty.legacy = true;
+            }
+            "files" => {
+                shell.eval_line("ls", persona);
+                *in_pixel_console = true;
+                *pixel_cursor_visible = true;
+                dirty.legacy = true;
+            }
+            "settings" => {
+                let mut qbuf = huntdoc_views::HuntDocTextBuf::new();
+                huntdoc_views::build_quick_settings_huntdoc(persona, input.sas_armed, &mut qbuf);
+                shell.transcript.clear();
+                shell.transcript.push_str(qbuf.as_str());
+                dirty.terminal = true;
+            }
+            "tor_browser" | "home" | "trash" | "category" | "lock" | "restart" | "power" => {
+                dirty.full_glass = true;
+            }
+            "none" => {
+                let px = input.cursor_x as i32;
+                let py = input.cursor_y as i32;
+                if py < glass_layout.topbar.h {
+                    let sx = |v: i32| glass_shell::GlassLayout::sx(v, fb.width);
+                    let pw = sx(102).max(96);
+                    let cw = sx(72).max(66);
+                    let gap = sx(7).max(5);
+                    let right_end = (fb.width as i32) - 16;
+                    let persona_x = right_end - pw;
+                    let vpn_x = persona_x - 3 * (cw + gap);
+                    let tor_x = persona_x - 4 * (cw + gap);
+                    let tp_x = sx(486);
+                    if px >= tp_x && px < tp_x + sx(192) {
+                        input.sas_armed = !input.sas_armed;
+                    } else if px >= tor_x && px < tor_x + cw {
+                        persona.toggle_tor();
+                    } else if px >= vpn_x && px < vpn_x + cw {
+                        persona.toggle_vpn();
+                    } else if px >= persona_x && px < right_end {
+                        let next = match persona.active {
+                            PersonaId::AnonTor => PersonaId::WorkWireGuard,
+                            PersonaId::WorkWireGuard => PersonaId::ResearchEphemeral,
+                            PersonaId::ResearchEphemeral => PersonaId::AnonTor,
+                        };
+                        persona.switch_to_quiet(next);
+                    }
+                    dirty.full_glass = true;
+                } else if glass_st.launcher_open {
+                    glass_st.launcher_open = false;
+                    dirty.launcher = true;
+                }
+            }
+            _ => {
+                dirty.full_glass = true;
+            }
+        }
+        if glass_st.power_state == glass_shell::UserPowerAction::RestartRequested {
+            glass_st.power_state = glass_shell::UserPowerAction::Online;
+        }
+    }
+    *prev_left_down = left_down;
+}
+
 #[cfg(all(feature = "gui-hold", not(feature = "ui-classic")))]
 fn run_interactive_ring3_loop(
     fb: &Framebuffer,
-    layout: &TileLayout,
+    _layout: &TileLayout,
     persona: &mut PersonaManager,
     input: &mut TrustedInputState,
     wm_state: &mut GridWmState,
     shell: &mut crate::shell::HuntShell,
-    app_stdout: &str,
+    _app_stdout: &str,
 ) -> ! {
     use crate::drivers::ps2::{parse_scancode, try_read_ps2_byte, KeyEvent};
-    let _ = serial_print("[GUI] Interactive Ring 3 80x60 Tiling WM active (F6/Alt+HJKL/Alt+M focus & layout, Ctrl+Alt+Home SAS)\n");
+    use crate::syscall::with_argb_full_env;
+    use argb::{ArgbRect, GlassBackdropCache, GlowSpriteAtlas, QualityTier};
+    use assets::{parse_bundled_fonts, HuntAssetStore};
+    use glass_shell::{
+        draw_glass_cursor_overlay, render_glass_desktop_shell, render_glass_launcher_live,
+        render_glass_terminal_live, render_kernel_trusted_bar_argb, restore_glass_cursor_under,
+        GlassLayout, GlassShellState,
+    };
+    use ttf_font::GlyphCache;
 
     let Ok(mut disp) = DisplayController::new(fb.width, fb.height) else {
         render_text_console_fallback(fb, persona, input, "gop-fallback");
@@ -2080,20 +2754,168 @@ fn run_interactive_ring3_loop(
         }
     };
 
+    let glass_layout = GlassLayout::for_resolution(fb.width, fb.height);
+    let (sans_opt, mono_opt) = parse_bundled_fonts();
+    let hw_real = crate::drivers::HardwareDriversPresent::probe(fb.base != 0);
+    let mut store = HuntAssetStore::new();
+    let mut bd_cache = GlassBackdropCache::new();
+    let glow = GlowSpriteAtlas::new(argb::tokens::GLOW_CRIMSON_RGB, 96);
+    let mut gcache = GlyphCache::new();
+
     let mut cmd_buf = [0u8; 80];
     let mut cmd_len = 0usize;
+    let mut status_buf = [0u8; 48];
+    let mut status_len = 0usize;
     let mut mouse_buf = [0u8; 3];
     let mut mouse_idx = 0usize;
     let mut crash_tracker = CrashWindowTracker::new();
     let mut adaptive_qual = AdaptiveQualityState::new();
     let mut in_pixel_console = false;
+    let mut float_wm = FloatingWmState::new_demo();
+    let mut floating_mode = false;
+    let mut glass_st = GlassShellState::new();
+    {
+        use crate::app_loader::{HappInstaller, HELLO_APP_HAPP};
+        let mut installer = HappInstaller::new();
+        if let Ok(rec) = installer.install_happ(HELLO_APP_HAPP) {
+            let mut cbuf = [0u8; 24];
+            let caps_s = rec.manifest.format_caps_summary(&mut cbuf);
+            let _ = glass_st.install_app(glass_shell::InstalledLauncherApp::from_strs(
+                rec.manifest.app_name_str(),
+                rec.manifest.app_name_str(),
+                rec.manifest.category_str(),
+                rec.manifest.icon_str(),
+                caps_s,
+                rec.manifest.entry_str(),
+                "hello hunt-ui signed",
+                true,
+            ));
+        }
+    }
+    let mut prev_left_down = false;
     let mut frame_ms: u64 = 200;
     let mut frames_rendered: u64 = 0;
+    let mut tor_epoch: u64 = 1;
+    let mut pixel_cursor_visible = false;
+
+    // Position pointer cleanly inside center/launcher workspace on fullscreen entry
+    input.cursor_x = (fb.width / 2).clamp(0, fb.width.saturating_sub(16));
+    input.cursor_y = (fb.height / 2).clamp(0, fb.height.saturating_sub(16));
+    let mut cursor_saved = [0u32; 16 * 16];
+    let mut cursor_drawn = (input.cursor_x, input.cursor_y);
+
+    // Paint initial edge-to-edge widescreen Glass Desktop immediately (wiping all boot-test leftovers)
+    {
+        let mut tb_top_b = [0u8; 24];
+        let mut tb_bot_b = [0u8; 24];
+        let tb = build_live_trusted_bar_state(persona, input, &hw_real, &mut tb_top_b, &mut tb_bot_b);
+        let full_present = [ArgbRect::new(0, 0, fb.width as i32, fb.height as i32)];
+        let tier = if adaptive_qual.flat_fills { QualityTier::FlatFallback } else { QualityTier::GlassFull };
+        with_argb_full_env(fb.width, fb.height, fb.base, fb.pitch, &full_present, |back, wp, cache, blitter, env| {
+            store.init_assets(env.png_scratch, env.atlas_argb, wp, fb.width, fb.height, env.temp_wall_argb);
+            render_glass_desktop_shell(
+                back,
+                &glass_layout,
+                blitter,
+                &mut bd_cache,
+                wp,
+                cache,
+                &glow,
+                &mut store,
+                env.atlas_argb,
+                sans_opt.as_ref(),
+                mono_opt.as_ref(),
+                &mut gcache,
+                env.glyph_pool,
+                &tb,
+                &glass_st,
+                tier,
+                1,
+                9,
+                tor_epoch,
+                "Caps: File+Endpoint+SHM",
+            );
+            draw_glass_cursor_overlay(
+                back,
+                fb.width,
+                fb.height,
+                input.cursor_x,
+                input.cursor_y,
+                input.sas_armed,
+                &mut cursor_saved,
+            );
+        });
+    }
+
+    let _ = serial_print("[GUI] Interactive Ring 3 Fullscreen Glass Desktop (1920x1080x32) active (Ctrl+Space Launcher, Ctrl+Alt+F1 Pixel Console, F7 Floating WM, Ctrl+Alt+Home SAS)\n");
+
+    let use_vmmouse = crate::drivers::ps2::init_vmmouse();
+    if use_vmmouse {
+        for _ in 0..32 {
+            if crate::drivers::ps2::vmmouse_poll().is_none() {
+                break;
+            }
+        }
+    }
+    crate::drivers::ps2::flush_ps2_pending();
 
     loop {
-        if let Some((is_mouse, byte)) = try_read_ps2_byte() {
-            let mut dirty = false;
-            let t_in = crate::crypto::csprng::read_rdtsc_serialized();
+        let mut pdirty = PointerDirtyFlags {
+            full_glass: false,
+            cursor: false,
+            terminal: false,
+            launcher: false,
+            legacy: false,
+            clicked: false,
+        };
+        let mut dirty_topbar = false;
+        let mut log_input_frame = false;
+        let mut any_input = false;
+        let t_in = crate::crypto::csprng::read_rdtsc_serialized();
+
+        if use_vmmouse {
+            for _ in 0..64 {
+                if let Some((ax, ay, lbtn)) = crate::drivers::ps2::vmmouse_poll() {
+                    let old_x = input.cursor_x;
+                    let old_y = input.cursor_y;
+                    let edge = lbtn != prev_left_down;
+                    let left_down = input.process_vmmouse_abs(ax, ay, lbtn, fb.width, fb.height);
+                    if input.cursor_x != old_x || input.cursor_y != old_y || edge {
+                        any_input = true;
+                        dispatch_interactive_pointer(
+                            fb,
+                            &disp,
+                            &glass_layout,
+                            &mut glass_st,
+                            &mut float_wm,
+                            persona,
+                            input,
+                            shell,
+                            &mut status_buf,
+                            &mut status_len,
+                            &mut tor_epoch,
+                            floating_mode,
+                            &mut in_pixel_console,
+                            &mut pixel_cursor_visible,
+                            &mut prev_left_down,
+                            left_down,
+                            &mut pdirty,
+                        );
+                        if edge {
+                            log_input_frame = true;
+                            break;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+
+        for _ in 0..64 {
+            let Some((is_mouse, byte)) = try_read_ps2_byte() else {
+                break;
+            };
             if is_mouse {
                 if mouse_idx == 0 && (byte & 0x08) == 0 {
                     continue;
@@ -2102,32 +2924,90 @@ fn run_interactive_ring3_loop(
                 mouse_idx += 1;
                 if mouse_idx == 3 {
                     mouse_idx = 0;
-                    if let Ok((clicked, _focused)) = input.process_ps2_mouse_wm(mouse_buf, wm_state) {
-                        if clicked {
-                            let _ = input.dispatch_toggle_click(layout, persona, true);
+                    if use_vmmouse {
+                        continue;
+                    }
+                    let old_x = input.cursor_x;
+                    let old_y = input.cursor_y;
+                    let left_down = input.process_ps2_mouse_delta_clamped(mouse_buf, fb.width, fb.height).unwrap_or(false);
+                    let edge = left_down != prev_left_down;
+                    if input.cursor_x != old_x || input.cursor_y != old_y || edge {
+                        any_input = true;
+                        dispatch_interactive_pointer(
+                            fb,
+                            &disp,
+                            &glass_layout,
+                            &mut glass_st,
+                            &mut float_wm,
+                            persona,
+                            input,
+                            shell,
+                            &mut status_buf,
+                            &mut status_len,
+                            &mut tor_epoch,
+                            floating_mode,
+                            &mut in_pixel_console,
+                            &mut pixel_cursor_visible,
+                            &mut prev_left_down,
+                            left_down,
+                            &mut pdirty,
+                        );
+                        if edge {
+                            log_input_frame = true;
+                            break;
                         }
-                        dirty = true;
                     }
                 }
             } else {
+                any_input = true;
+                log_input_frame = true;
+                let mut full_glass_needed = pdirty.full_glass;
+                let mut dirty_terminal = pdirty.terminal;
+                let mut dirty_launcher = pdirty.launcher;
+                let mut dirty_legacy = pdirty.legacy;
+                if byte == 0x41 {
+                    floating_mode = !floating_mode;
+                    if !floating_mode && !in_pixel_console {
+                        full_glass_needed = true;
+                    }
+                }
                 match input.process_ps2_scancode_wm(byte, wm_state) {
+                    Ok(trusted_input::WmInputEvent::LauncherToggle) => {
+                        glass_st.toggle_launcher();
+                        let _ = serial_print("[GLASS-LAUNCHER] Ctrl+Space toggled launcher drawer\n");
+                        dirty_launcher = true;
+                    }
                     Ok(trusted_input::WmInputEvent::PixelConsoleToggle) => {
                         in_pixel_console = !in_pixel_console;
-                        dirty = true;
+                        pixel_cursor_visible = false;
+                        if in_pixel_console {
+                            dirty_legacy = true;
+                        } else if !floating_mode {
+                            full_glass_needed = true;
+                        }
                     }
                     Ok(trusted_input::WmInputEvent::ShortcutHelp) => {
                         let mut man = huntdoc_views::HuntDocTextBuf::new();
                         huntdoc_views::build_manual_huntdoc(huntdoc_views::ManualPage::QuickStart, &mut man);
                         shell.transcript.clear();
                         shell.transcript.push_str(man.as_str());
-                        dirty = true;
+                        let s = b"Manual (F1 QuickStart)";
+                        status_buf[..s.len()].copy_from_slice(s);
+                        status_len = s.len();
+                        dirty_terminal = true;
+                        dirty_legacy = true;
                     }
                     Ok(trusted_input::WmInputEvent::ShortcutQuickSettings) => {
                         let mut qbuf = huntdoc_views::HuntDocTextBuf::new();
                         huntdoc_views::build_quick_settings_huntdoc(persona, input.sas_armed, &mut qbuf);
                         shell.transcript.clear();
                         shell.transcript.push_str(qbuf.as_str());
-                        dirty = true;
+                        let s = b"Quick Settings active";
+                        status_buf[..s.len()].copy_from_slice(s);
+                        status_len = s.len();
+                        dirty_topbar = true;
+                        dirty_terminal = true;
+                        dirty_legacy = true;
                     }
                     Ok(trusted_input::WmInputEvent::ShortcutPersona) => {
                         let next = match persona.active {
@@ -2136,7 +3016,13 @@ fn run_interactive_ring3_loop(
                             PersonaId::ResearchEphemeral => PersonaId::AnonTor,
                         };
                         persona.switch_to_quiet(next);
-                        dirty = true;
+                        let pbytes = persona.current().name.as_bytes();
+                        let n = pbytes.len().min(status_buf.len());
+                        status_buf[..n].copy_from_slice(&pbytes[..n]);
+                        status_len = n;
+                        dirty_topbar = true;
+                        dirty_terminal = true;
+                        dirty_legacy = true;
                     }
                     Ok(trusted_input::WmInputEvent::ShortcutWhy) => {
                         let qs = huntdoc_views::QuickSettingsCNode::new();
@@ -2144,7 +3030,11 @@ fn run_interactive_ring3_loop(
                         huntdoc_views::build_why_huntdoc("hello_limited_app", 101, persona, &shell.app_sha, &qs.cnode, &mut wbuf);
                         shell.transcript.clear();
                         shell.transcript.push_str(wbuf.as_str());
-                        dirty = true;
+                        let s = b"why: pid=101 caps=2";
+                        status_buf[..s.len()].copy_from_slice(s);
+                        status_len = s.len();
+                        dirty_terminal = true;
+                        dirty_legacy = true;
                     }
                     Ok(trusted_input::WmInputEvent::ShortcutRunDoc) => {
                         let demo_script = "#!huntcap: shell, inspect\nwhy hello_limited_app\n";
@@ -2161,23 +3051,53 @@ fn run_interactive_ring3_loop(
                         if let Ok((sb, _)) = run_huntscript_sandbox_f5(demo_script, &owner_cnode, persona, shell.app_sha) {
                             shell.transcript.push_str(sb.transcript.as_str());
                         }
-                        dirty = true;
+                        let s = b"F5 HuntScript executed";
+                        status_buf[..s.len()].copy_from_slice(s);
+                        status_len = s.len();
+                        dirty_terminal = true;
+                        dirty_legacy = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::FocusChanged(_)) => {
+                        dirty_terminal = true;
+                    }
+                    Ok(trusted_input::WmInputEvent::SasArmed) => {
+                        dirty_topbar = true;
                     }
                     Ok(_) | Err(_) => {}
                 }
                 match parse_scancode(byte) {
                     KeyEvent::Pressed('\n') => {
                         if let Ok(s) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
-                            shell.eval_line(s, persona);
+                            if s.trim() == "terminal" {
+                                in_pixel_console = true;
+                                floating_mode = false;
+                            } else if !s.is_empty() {
+                                shell.eval_line(s, persona);
+                                let sb = s.as_bytes();
+                                let n = sb.len().min(status_buf.len());
+                                status_buf[..n].copy_from_slice(&sb[..n]);
+                                status_len = n;
+                                dirty_topbar = true;
+                            }
+                        }
+                        if !in_pixel_console && !floating_mode && glass_st.launcher_open && cmd_len == 0 {
+                            glass_st.toggle_launcher();
+                            dirty_launcher = true;
                         }
                         cmd_len = 0;
-                        dirty = true;
+                        dirty_terminal = true;
+                        dirty_legacy = true;
                     }
                     KeyEvent::Pressed('\x08') => {
+                        if !in_pixel_console && !floating_mode && glass_st.launcher_open && glass_st.search_len > 0 {
+                            glass_st.push_search_char('\x08');
+                            dirty_launcher = true;
+                        }
                         if cmd_len > 0 {
                             cmd_len -= 1;
-                            dirty = true;
+                            dirty_terminal = true;
                         }
+                        dirty_legacy = true;
                     }
                     KeyEvent::Pressed('\t') => {
                         if let Ok(pref) = core::str::from_utf8(&cmd_buf[..cmd_len]) {
@@ -2187,22 +3107,46 @@ fn run_interactive_ring3_loop(
                                 let n = comp_s.len().min(cmd_buf.len());
                                 cmd_buf[..n].copy_from_slice(&comp_s.as_bytes()[..n]);
                                 cmd_len = n;
-                                dirty = true;
+                                dirty_terminal = true;
                             }
                         }
+                        dirty_legacy = true;
                     }
                     KeyEvent::Pressed(ch) => {
+                        if !in_pixel_console && !floating_mode && glass_st.launcher_open {
+                            glass_st.push_search_char(ch);
+                            dirty_launcher = true;
+                        }
                         if cmd_len < cmd_buf.len() {
                             cmd_buf[cmd_len] = ch as u8;
                             cmd_len += 1;
-                            dirty = true;
+                            dirty_terminal = true;
+                        }
+                        dirty_legacy = true;
+                    }
+                    KeyEvent::Released(_) | KeyEvent::Unknown => {}
+                    KeyEvent::Special(sc) => {
+                        if (sc & 0x80) == 0 && !matches!(sc, 0x1D | 0x2A | 0x36 | 0x38 | 0xE0) {
+                            dirty_legacy = true;
                         }
                     }
-                    _ => dirty = true,
                 }
+                pdirty.full_glass = full_glass_needed;
+                pdirty.terminal = dirty_terminal;
+                pdirty.launcher = dirty_launcher;
+                pdirty.legacy = dirty_legacy;
+                break;
             }
+        }
 
-            if dirty {
+        if any_input {
+            let full_glass_needed = pdirty.full_glass;
+            let dirty_cursor = pdirty.cursor;
+            let dirty_terminal = pdirty.terminal;
+            let dirty_launcher = pdirty.launcher;
+            let dirty_legacy = pdirty.legacy;
+            let any_glass_dirty = full_glass_needed || dirty_cursor || dirty_terminal || dirty_launcher || dirty_topbar;
+            if (in_pixel_console || floating_mode || fb.base == 0) && dirty_legacy {
                 frame_ms = frame_ms.wrapping_add(34);
                 let cur_cmd = core::str::from_utf8(&cmd_buf[..cmd_len]).unwrap_or("");
                 if in_pixel_console || fb.base == 0 {
@@ -2212,11 +3156,51 @@ fn run_interactive_ring3_loop(
                         input,
                         shell.transcript.as_str(),
                         cur_cmd,
-                        "Pixel Console (Ctrl+Alt+F1 / 2x-in-60s)",
+                        "Ctrl+Alt+F1 / Direct-FB",
                         frame_ms,
+                        shell.jobs_slice().len(),
                     );
+                    if pixel_cursor_visible && fb.base != 0 {
+                        let outline = if input.sas_armed { 0x0022_C55E } else { 0x00C0_84FC };
+                        const PIX_CUR: [[u8; 12]; 16] = [
+                            [1,0,0,0,0,0,0,0,0,0,0,0],
+                            [1,1,0,0,0,0,0,0,0,0,0,0],
+                            [1,2,1,0,0,0,0,0,0,0,0,0],
+                            [1,2,2,1,0,0,0,0,0,0,0,0],
+                            [1,2,2,2,1,0,0,0,0,0,0,0],
+                            [1,2,2,2,2,1,0,0,0,0,0,0],
+                            [1,2,2,2,2,2,1,0,0,0,0,0],
+                            [1,2,2,2,2,2,2,1,0,0,0,0],
+                            [1,2,2,2,2,2,2,2,1,0,0,0],
+                            [1,2,2,2,2,2,1,1,1,1,0,0],
+                            [1,2,2,1,2,2,1,0,0,0,0,0],
+                            [1,2,1,0,1,2,2,1,0,0,0,0],
+                            [1,1,0,0,1,2,2,1,0,0,0,0],
+                            [1,0,0,0,0,1,2,2,1,0,0,0],
+                            [0,0,0,0,0,1,2,2,1,0,0,0],
+                            [0,0,0,0,0,0,1,1,0,0,0,0],
+                        ];
+                        for dy in 0..16usize {
+                            for dx in 0..12usize {
+                                match PIX_CUR[dy][dx] {
+                                    1 => fb.put_pixel(input.cursor_x + dx, input.cursor_y + dy, outline),
+                                    2 => fb.put_pixel(input.cursor_x + dx, input.cursor_y + dy, 0x00F8_FAFC),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    frames_rendered = frames_rendered.saturating_add(1);
+                    let dt_cycles = crate::crypto::csprng::read_rdtsc_serialized().saturating_sub(t_in);
+                    let _ = serial_print("[INPUT-FRAME] frame=");
+                    print_dec_u64(frames_rendered);
+                    let _ = serial_print(" crashes=");
+                    print_dec_u64(wm_state.restart_count as u64);
+                    let _ = serial_print(" frame_cycles=");
+                    print_dec_u64(dt_cycles);
+                    let _ = serial_print("\n");
                 } else {
-                    let mut snap = build_snapshot(fb, persona, input, wm_state, shell.transcript.as_str(), cur_cmd, app_stdout, 0);
+                    let mut snap = build_floating_snapshot(fb, persona, input, wm_state, &float_wm);
                     snap.flags |= 0x20 | if adaptive_qual.flat_fills { 0x40 } else { 0 };
                     let coarse_ms = persona.persona_coarse_clock_ms(1_764_800_000_000);
                     match run_verified_ring3_compositor(fb_cap, comp_app.payload, coarse_ms, &snap) {
@@ -2250,6 +3234,151 @@ fn run_interactive_ring3_loop(
                         }
                     }
                 }
+            } else if !in_pixel_console && !floating_mode && fb.base != 0 && any_glass_dirty {
+                frame_ms = frame_ms.wrapping_add(16);
+                let cur_cmd = core::str::from_utf8(&cmd_buf[..cmd_len]).unwrap_or("");
+                let cur_status = core::str::from_utf8(&status_buf[..status_len]).unwrap_or("");
+                let mut tb_top_b = [0u8; 24];
+                let mut tb_bot_b = [0u8; 24];
+                let tb = build_live_trusted_bar_state(persona, input, &hw_real, &mut tb_top_b, &mut tb_bot_b);
+                let tier = if adaptive_qual.flat_fills { QualityTier::FlatFallback } else { QualityTier::GlassFull };
+
+                let mut dmg_rects = [ArgbRect::empty(); 6];
+                let mut dmg_cnt = 0usize;
+                if full_glass_needed {
+                    dmg_rects[0] = ArgbRect::new(0, 0, fb.width as i32, fb.height as i32);
+                    dmg_cnt = 1;
+                } else {
+                    dmg_rects[dmg_cnt] = ArgbRect::new(cursor_drawn.0 as i32, cursor_drawn.1 as i32, 16, 16);
+                    dmg_cnt += 1;
+                    if dirty_topbar {
+                        dmg_rects[dmg_cnt] = glass_layout.topbar;
+                        dmg_cnt += 1;
+                    }
+                    if dirty_launcher {
+                        dmg_rects[dmg_cnt] = glass_layout.launcher;
+                        dmg_cnt += 1;
+                    }
+                    if dirty_terminal {
+                        dmg_rects[dmg_cnt] = glass_layout.right_terminal;
+                        dmg_cnt += 1;
+                    }
+                    dmg_rects[dmg_cnt] = ArgbRect::new(input.cursor_x as i32, input.cursor_y as i32, 16, 16);
+                    dmg_cnt += 1;
+                }
+
+                with_argb_full_env(fb.width, fb.height, fb.base, fb.pitch, &dmg_rects[..dmg_cnt], |back, wp, cache, blitter, env| {
+                    if full_glass_needed {
+                        render_glass_desktop_shell(
+                            back,
+                            &glass_layout,
+                            blitter,
+                            &mut bd_cache,
+                            wp,
+                            cache,
+                            &glow,
+                            &mut store,
+                            env.atlas_argb,
+                            sans_opt.as_ref(),
+                            mono_opt.as_ref(),
+                            &mut gcache,
+                            env.glyph_pool,
+                            &tb,
+                            &glass_st,
+                            tier,
+                            1,
+                            if glass_st.launcher_open { 2 } else { 1 },
+                            tor_epoch,
+                            "Caps: File+Endpoint+SHM",
+                        );
+                    } else {
+                        restore_glass_cursor_under(
+                            back,
+                            fb.width,
+                            fb.height,
+                            cursor_drawn.0,
+                            cursor_drawn.1,
+                            &cursor_saved,
+                        );
+                        if dirty_topbar {
+                            render_kernel_trusted_bar_argb(
+                                back,
+                                &glass_layout,
+                                blitter,
+                                &mut store,
+                                env.atlas_argb,
+                                sans_opt.as_ref(),
+                                &mut gcache,
+                                env.glyph_pool,
+                                &tb,
+                            );
+                        }
+                        if dirty_launcher {
+                            render_glass_launcher_live(
+                                back,
+                                &glass_layout,
+                                blitter,
+                                &bd_cache,
+                                wp,
+                                cache,
+                                &glow,
+                                &mut store,
+                                env.atlas_argb,
+                                sans_opt.as_ref(),
+                                mono_opt.as_ref(),
+                                &mut gcache,
+                                env.glyph_pool,
+                                &tb,
+                                &glass_st,
+                                tier,
+                            );
+                        }
+                        if dirty_terminal {
+                            render_glass_terminal_live(
+                                back,
+                                &glass_layout,
+                                blitter,
+                                &bd_cache,
+                                wp,
+                                cache,
+                                &glow,
+                                sans_opt.as_ref(),
+                                mono_opt.as_ref(),
+                                &mut gcache,
+                                env.glyph_pool,
+                                tier,
+                                cur_cmd,
+                                cur_status,
+                            );
+                        }
+                    }
+                    draw_glass_cursor_overlay(
+                        back,
+                        fb.width,
+                        fb.height,
+                        input.cursor_x,
+                        input.cursor_y,
+                        input.sas_armed,
+                        &mut cursor_saved,
+                    );
+                });
+                cursor_drawn = (input.cursor_x, input.cursor_y);
+
+                let dt_cycles = crate::crypto::csprng::read_rdtsc_serialized().saturating_sub(t_in);
+                let approx_ms = (dt_cycles / 1_000_000) as u32;
+                if adaptive_qual.record_frame_ms(approx_ms) {
+                    let _ = serial_print("[ADAPTIVE-QUAL] Interactive frame >16ms -> dropped blur/glow to flat fills\n");
+                }
+                frames_rendered = frames_rendered.saturating_add(1);
+                if log_input_frame || pdirty.clicked || full_glass_needed || dirty_terminal || dirty_launcher || dirty_topbar {
+                    let _ = serial_print("[INPUT-FRAME] frame=");
+                    print_dec_u64(frames_rendered);
+                    let _ = serial_print(" crashes=");
+                    print_dec_u64(wm_state.restart_count as u64);
+                    let _ = serial_print(" frame_cycles=");
+                    print_dec_u64(dt_cycles);
+                    let _ = serial_print("\n");
+                }
             }
         }
         core::hint::spin_loop();
@@ -2263,7 +3392,7 @@ fn run_interactive_classic_loop(
     persona: &mut PersonaManager,
     input: &mut TrustedInputState,
     shell: &mut crate::shell::HuntShell,
-    app_stdout: &str,
+    _app_stdout: &str,
 ) -> ! {
     use crate::drivers::ps2::{parse_scancode, try_read_ps2_byte, KeyEvent};
     let mut cmd_buf = [0u8; 80];

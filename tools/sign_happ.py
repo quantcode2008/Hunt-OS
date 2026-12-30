@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
 Hunt OS - Signed Application (.happ) Packager & RFC 8032 Ed25519 Signer
-Format (`HAPP` v1, little-endian):
-  - magic[4]       = b"HAPP"
-  - version[u16]   = 1
-  - flags[u16]     = bit0: signed (1) / unsigned (0)
-  - manifest_len[u32] = 64
+Format (`HAPP` v2, little-endian):
+  - magic[4]        = b"HAPP"
+  - version[u16]    = 2
+  - flags[u16]      = bit0: signed (1) / unsigned (0)
+  - manifest_len[u32] = 128
   - payload_len[u32]
   - pubkey[32]
-  - signature[64]  (RFC 8032 Ed25519 over manifest[0..64] || payload[0..payload_len])
-Total fixed header = 112 bytes, followed by 64-byte CapabilityManifest, then ELF payload.
+  - signature[64]   (RFC 8032 Ed25519 over manifest[0..128] || payload[0..payload_len])
+Total fixed header = 112 bytes, followed by 128-byte CapabilityManifest, then ELF payload.
 
-CapabilityManifest (64 bytes):
-  - app_name[32]         (UTF-8 zero-padded)
+CapabilityManifest (128 bytes):
+  - name[32]             (UTF-8 zero-padded app identifier/title)
   - cap_count[u8]
   - allow_camera[u8]
   - allow_mic[u8]
@@ -20,7 +20,11 @@ CapabilityManifest (64 bytes):
   - max_mem_pages[u32]
   - cap_types[u8; 4]     (CapabilityType discriminants)
   - cap_rights[u16; 4]   (rights bitmask per slot)
-  - reserved[12]
+  - icon[24]             (UTF-8 zero-padded icon asset key)
+  - category[16]         (UTF-8 zero-padded launcher category)
+  - entry[24]            (UTF-8 zero-padded entrypoint symbol, e.g. "_start")
+  - entry_offset[u32]    (optional ELF entry offset check from 0x800000, or 0)
+  - reserved[8]          (must be zero)
 """
 
 import argparse
@@ -142,8 +146,15 @@ def build_manifest(
     allow_mic: int = 0,
     net_policy: int = 1,
     max_mem_pages: int = 512,
+    icon: str = "terminal",
+    category: str = "development",
+    entry: str = "_start",
+    entry_offset: int = 0,
 ) -> bytes:
     name_b = name.encode("utf-8")[:32].ljust(32, b"\x00")
+    icon_b = icon.encode("utf-8")[:24].ljust(24, b"\x00")
+    cat_b = category.encode("utf-8")[:16].ljust(16, b"\x00")
+    entry_b = entry.encode("utf-8")[:24].ljust(24, b"\x00")
     cap_count = min(len(cap_entries), 4)
     types = [0, 0, 0, 0]
     rights = [0, 0, 0, 0]
@@ -155,9 +166,13 @@ def build_manifest(
         + struct.pack("<BBBBI", cap_count, allow_camera, allow_mic, net_policy, max_mem_pages)
         + struct.pack("<4B", *types)
         + struct.pack("<4H", *rights)
-        + (b"\x00" * 12)
+        + icon_b
+        + cat_b
+        + entry_b
+        + struct.pack("<I", entry_offset)
+        + (b"\x00" * 8)
     )
-    assert len(manifest) == 64
+    assert len(manifest) == 128
     return manifest
 
 
@@ -168,7 +183,7 @@ def write_happ(out_path: str, manifest: bytes, payload: bytes, signed: bool, see
     hdr = struct.pack(
         "<4sHHII32s64s",
         b"HAPP",
-        1,
+        2,
         flags,
         len(manifest),
         len(payload),
@@ -217,18 +232,35 @@ def main():
     with open(args.elf, "rb") as f:
         elf = f.read()
 
-    # CapabilityType::File = 0x0B, CapabilityType::Endpoint = 0x04
+    # CapabilityType::File = 0x0B, Endpoint = 0x04, SharedSurface = 0x0C
     # rights::READ = 1<<0, WRITE = 1<<1, ALL = 0x3F
     limited_manifest = build_manifest(
         "hello_limited_app",
-        cap_entries=[(0x0B, 0x03), (0x04, 0x01)],
+        cap_entries=[(0x0B, 0x03), (0x04, 0x01), (0x0C, 0x03)],
         allow_camera=0,
         allow_mic=0,
         net_policy=1,
         max_mem_pages=512,
+        icon="terminal",
+        category="development",
+        entry="_start",
+    )
+    hello_manifest = build_manifest(
+        "hello",
+        cap_entries=[(0x0B, 0x03), (0x04, 0x01), (0x0C, 0x03)],
+        allow_camera=0,
+        allow_mic=0,
+        net_policy=1,
+        max_mem_pages=512,
+        icon="fox_emblem",
+        category="development",
+        entry="_start",
     )
     write_happ(os.path.join(args.out_dir, "hello_app.happ"), limited_manifest, elf, signed=True, seed=seed)
-    write_happ(os.path.join(args.out_dir, "unsigned_app.happ"), limited_manifest, elf, signed=False, seed=seed)
+    write_happ(os.path.join(args.out_dir, "hello.happ"), hello_manifest, elf, signed=True, seed=seed)
+    # Compact stub payload for negative rejection test fixtures (never executed)
+    stub_elf = b"\x7fELF\x02\x01\x01" + (b"\x00" * 121)
+    write_happ(os.path.join(args.out_dir, "unsigned_app.happ"), hello_manifest, stub_elf, signed=False, seed=seed)
 
     # Signed but OVER-PRIVILEGED manifest (requests Camera=1 & IOPort + ALL rights=0x3F)
     overpriv_manifest = build_manifest(
@@ -238,8 +270,11 @@ def main():
         allow_mic=1,
         net_policy=2,
         max_mem_pages=512,
+        icon="security",
+        category="security",
+        entry="_start",
     )
-    write_happ(os.path.join(args.out_dir, "overpriv_app.happ"), overpriv_manifest, elf, signed=True, seed=seed)
+    write_happ(os.path.join(args.out_dir, "overpriv_app.happ"), overpriv_manifest, stub_elf, signed=True, seed=seed)
 
     if args.anomaly_elf:
         with open(args.anomaly_elf, "rb") as af:
@@ -251,6 +286,9 @@ def main():
             allow_mic=0,
             net_policy=0,
             max_mem_pages=512,
+            icon="security",
+            category="security",
+            entry="_start",
         )
         write_happ(os.path.join(args.out_dir, "anomaly_service.happ"), anom_manifest, a_elf, signed=True, seed=seed)
 
@@ -265,6 +303,9 @@ def main():
             allow_mic=0,
             net_policy=0,
             max_mem_pages=512,
+            icon="shield",
+            category="system",
+            entry="_start",
         )
         write_happ(os.path.join(args.out_dir, "compositor_svc.happ"), comp_manifest, c_elf, signed=True, seed=seed)
 

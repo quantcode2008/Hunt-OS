@@ -56,6 +56,7 @@ for marker in \
     "[BOOT-GUI] First Ring 3 HuntUI desktop frame & Trusted Bar presented" \
     "[WM-GRID] 80x60 Tiling WM (single/double frames, persona color, kbd/mouse focus) PASSED" \
     "[SUPERVISOR-100X] Killed compositor 100/100 times (#UD/#PF/SIGKILL); recovered & restored 80x60 layout every time; kernel & Trusted Bar unaffected PASSED" \
+    "[FLOAT-SHM-WM] Z-order SHM compositing, floating min/max/close/focus/drag/resize, foreign-surface & Trusted Bar #PF isolation PASSED" \
     "[MANUAL-F1-SPRITES] 5-page HuntDoc manual (F1) + 8x 16x16 4-bit original sprites PASSED" \
     "[PERSONA-1000X] Verified 1000/1000 HuntUI persona switches" \
     "[INPUT-LATENCY] Kernel PS/2->Ring3->Present cycle telemetry bounded" \

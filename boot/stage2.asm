@@ -134,7 +134,7 @@ load_kernel_from_disk:
     cmp bx, 0xAA55
     jne .chs_init
 
-    ; Fast LBA path: 64 chunks * 30 sectors = 1920 sectors
+    ; Fast LBA path: 64 chunks * 32 sectors = 2048 sectors (1 MiB)
     mov word [chunk_counter], 64
     mov word [dap_kernel.segment], 0x1000
     mov dword [dap_kernel.lba], 33
@@ -147,11 +147,11 @@ load_kernel_from_disk:
     int 0x13
     jc .error
 
-    push word 30
+    push word 32
     call copy_chunk_unreal
     add sp, 2
 
-    add dword [dap_kernel.lba], 30
+    add dword [dap_kernel.lba], 32
     dec word [chunk_counter]
     jnz .lba_loop
     clc
@@ -251,14 +251,14 @@ chunk_counter:    dw 0
 chs_spt:          dw 63
 chs_heads:        dw 16
 chs_lba:          dw 33
-chs_rem:          dw 1920
+chs_rem:          dw 2048
 kernel_dest_phys: dd 0x400000
 
 align 4
 dap_kernel:
     db 0x10                     ; Packet size (16 bytes)
     db 0                        ; Reserved
-    dw 30                       ; 30 sectors per call (15 KB, safe for El Torito & all BIOSes)
+    dw 32                       ; 32 sectors per call (16 KB, safe for El Torito & all BIOSes)
     dw 0x0000                   ; Target offset
 .segment:
     dw 0x1000                   ; Target segment
@@ -479,7 +479,7 @@ long_mode_entry:
     mov qword [0x5018], 0               ; framebuffer
     mov qword [0x5020], 0               ; acpi_rsdp
     mov qword [0x5028], 0x100000        ; kernel_phys
-    mov qword [0x5030], 983040          ; Default max kernel_size before dynamic PT_LOAD scan
+    mov qword [0x5030], 1048576         ; Default max kernel_size before dynamic PT_LOAD scan
 
     ; ------------------------------------------------------------------------
     ; Parse ELF64 Binary loaded at physical 0x400000

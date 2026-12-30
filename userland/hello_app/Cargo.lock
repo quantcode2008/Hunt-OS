@@ -7,8 +7,13 @@ name = "hello_app"
 version = "0.1.0"
 dependencies = [
  "hunt_libc_lite",
+ "hunt_ui",
 ]
 
 [[package]]
 name = "hunt_libc_lite"
+version = "0.1.0"
+
+[[package]]
+name = "hunt_ui"
 version = "0.1.0"

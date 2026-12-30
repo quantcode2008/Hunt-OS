@@ -33,7 +33,7 @@ cargo +nightly-2024-11-01 build \
   --bin hunt_kernel_elf --release --features gui-hold ${OFFLINE_FLAG}
 
 objcopy --strip-all target/x86_64-hunt/release/hunt_kernel_elf target/hunt_kernel_gui.elf
-dd if=/dev/zero of=target/kernel_gui_padded.bin bs=512 count=1920 2>/dev/null
+dd if=/dev/zero of=target/kernel_gui_padded.bin bs=512 count=2048 2>/dev/null
 dd if=target/hunt_kernel_gui.elf of=target/kernel_gui_padded.bin conv=notrunc 2>/dev/null
 cat target/stage1.bin target/stage2.bin target/kernel_gui_padded.bin > target/disk_gui.img
 

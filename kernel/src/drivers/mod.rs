@@ -21,6 +21,29 @@ use registry::{DeviceRegistry, DeviceDescriptor, DeviceType, DeviceStatus};
 use usb::firewall::{UsbFirewallVerdict, usb_class};
 use ps2::{parse_scancode, parse_mouse_packet, KeyEvent};
 
+/// Honest compile-time / boot-time hardware driver presence flags used by the Trusted Bar.
+/// Wi-Fi / Bluetooth / Audio / Battery icons MUST only render when backing drivers exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HardwareDriversPresent {
+    pub display: bool,
+    pub wifi: bool,
+    pub bluetooth: bool,
+    pub audio: bool,
+    pub battery: bool,
+}
+
+impl HardwareDriversPresent {
+    pub const fn probe(fb_active: bool) -> Self {
+        Self {
+            display: fb_active,
+            wifi: cfg!(feature = "deferred-wifi"),
+            bluetooth: false,
+            audio: false,
+            battery: false,
+        }
+    }
+}
+
 /// Main driver subsystem initialization and milestone verification:
 /// 1) Device registry: nothing initializes until a capability enables it.
 /// 2) PS/2 and USB HID, GOP/VESA framebuffer, AHCI/NVMe, RTC, serial.

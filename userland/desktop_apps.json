@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "left_dock": [
+    { "id": "home", "label": "Home", "icon": "home", "action": "home", "backed": true, "default_active": true },
+    { "id": "trash", "label": "Trash", "icon": "trash", "action": "trash", "backed": false, "status_label": "Not available" },
+    { "id": "terminal", "label": "Terminal", "icon": "terminal", "action": "terminal", "backed": true, "status_label": "Ready" },
+    { "id": "browser", "label": "Browser", "icon": "browser", "action": "browser", "backed": false, "status_label": "Not available" },
+    { "id": "files", "label": "Files", "icon": "files", "action": "files", "backed": true, "status_label": "VFS" },
+    { "id": "settings", "label": "Settings", "icon": "settings", "action": "settings", "backed": true, "status_label": "QuickSettings" }
+  ],
+  "bottom_dock": [
+    { "id": "home", "label": "Home", "icon": "fox_emblem", "action": "home", "backed": true },
+    { "id": "terminal", "label": "Terminal", "icon": "terminal", "action": "terminal", "backed": true },
+    { "id": "browser", "label": "Browser", "icon": "browser", "action": "browser", "backed": false },
+    { "id": "files", "label": "Files", "icon": "files", "action": "files", "backed": true },
+    { "id": "vpn", "label": "Hunt-VPN", "icon": "hunt_vpn", "action": "vpn", "backed": true },
+    { "id": "inspector", "label": "Inspector", "icon": "disassembler", "action": "disasm", "backed": true },
+    { "id": "launcher", "label": "Launcher", "icon": "app_grid", "action": "launcher", "backed": true }
+  ],
+  "categories": [
+    { "id": "all", "label": "All Applications", "icon": "app_grid" },
+    { "id": "network", "label": "Network", "icon": "browser" },
+    { "id": "security", "label": "Security", "icon": "security" },
+    { "id": "development", "label": "Development", "icon": "terminal" },
+    { "id": "multimedia", "label": "Multimedia", "icon": "media_player" },
+    { "id": "utilities", "label": "Utilities", "icon": "hex_editor" },
+    { "id": "system", "label": "System", "icon": "settings" },
+    { "id": "power", "label": "Power", "icon": "power" }
+  ],
+  "apps": [
+    { "id": "terminal", "name": "Terminal", "category": "development", "icon": "terminal", "caps": "Shell+FD", "backed": true, "status": "Active", "keywords": "terminal hsh shell cli" },
+    { "id": "tor-browser", "name": "Tor Browser", "category": "network", "icon": "tor_browser", "caps": "NET(Tor)", "backed": false, "status": "Not available", "keywords": "tor browser onion web" },
+    { "id": "hunt-vpn", "name": "Hunt-VPN", "category": "network", "icon": "hunt_vpn", "caps": "WireGuard", "backed": true, "status": "KillSwitch", "keywords": "vpn wireguard tunnel" },
+    { "id": "packet-viewer", "name": "Packet Viewer", "category": "network", "icon": "packet_viewer", "caps": "Telemetry", "backed": true, "status": "Telemetry", "keywords": "packet pcap network" },
+    { "id": "hex-editor", "name": "Hex Editor", "category": "utilities", "icon": "hex_editor", "caps": "Inspect", "backed": true, "status": "Built-in", "keywords": "hex bytes dump editor" },
+    { "id": "disassembler", "name": "Disassembler", "category": "development", "icon": "disassembler", "caps": "Inspect", "backed": true, "status": "x86_64", "keywords": "disasm asm objdump" },
+    { "id": "files", "name": "Files", "category": "utilities", "icon": "files", "caps": "File(VFS)", "backed": true, "status": "VFS+LFS", "keywords": "files folder vfs ext2 lfs" },
+    { "id": "notes", "name": "Notes", "category": "utilities", "icon": "notes", "caps": "File(RW)", "backed": false, "status": "Not available", "keywords": "notes editor text" },
+    { "id": "persona-switcher", "name": "Persona Switcher", "category": "security", "icon": "persona_switcher", "caps": "Persona", "backed": true, "status": "Active", "keywords": "persona anon work research" },
+    { "id": "media-player", "name": "Media Player", "category": "multimedia", "icon": "media_player", "caps": "Audio=No", "backed": false, "status": "Not available", "keywords": "media audio video player" },
+    { "id": "chat", "name": "Chat", "category": "network", "icon": "chat", "caps": "NET(Tor)", "backed": false, "status": "Not available", "keywords": "chat msg e2ee" },
+    { "id": "settings", "name": "Settings", "category": "system", "icon": "settings", "caps": "CNode", "backed": true, "status": "QuickSettings", "keywords": "settings config privacy" }
+  ]
+}

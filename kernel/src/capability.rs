@@ -33,6 +33,7 @@ pub enum CapabilityType {
     IrqHandler = 0x09,
     Network = 0x0A,
     File = 0x0B,
+    SharedSurface = 0x0C,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

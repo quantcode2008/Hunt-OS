@@ -6,3 +6,6 @@ edition = "2021"
 [lib]
 name = "hunt_host_audit"
 path = "src/lib.rs"
+
+[dependencies]
+hunt_ui = { path = "../userland/hunt_ui" }

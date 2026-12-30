@@ -25,8 +25,8 @@ pub mod wm;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
-use core::ptr::{addr_of_mut, write_volatile};
-use libc_lite::{cap_identify, exit, hunt_read_key, print, syscall3};
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+use libc_lite::{cap_identify, exit, hunt_read_key, print, syscall3, AppShmSurfaceHeader, APP_SHM_HDR_MAGIC, APP_SHM_HDR_SIZE};
 
 use assets::{CURSOR_ARROW_16X16};
 use text_cell::TextCellSurface;
@@ -71,6 +71,11 @@ struct GuiRenderSnapshot {
     persona_frame_fg: u8,
     _wm_pad: u8,
     supervisor_restarts: u32,
+    floating_mode: u8,
+    floating_count: u8,
+    _float_pad: [u8; 2],
+    z_order: [u8; wm::MAX_FLOAT_WINS],
+    floating_wins: [wm::FloatingWinSnapshot; wm::MAX_FLOAT_WINS],
 }
 
 impl GuiRenderSnapshot {
@@ -102,6 +107,11 @@ impl GuiRenderSnapshot {
             persona_frame_fg: 15,
             _wm_pad: 0,
             supervisor_restarts: 0,
+            floating_mode: 0,
+            floating_count: 0,
+            _float_pad: [0; 2],
+            z_order: [0, 1, 2, 3],
+            floating_wins: [wm::FloatingWinSnapshot::empty(); wm::MAX_FLOAT_WINS],
         }
     }
 }
@@ -591,6 +601,194 @@ fn render_golden_text_scene(snap: &GuiRenderSnapshot, cells: &mut TextCellSurfac
     1
 }
 
+fn draw_glyph_px(
+    base: *mut u8,
+    stride: usize,
+    min_y: usize,
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    ch: char,
+    fg: u8,
+    clip_x1: usize,
+) {
+    let glyph = font::glyph8(ch as u8);
+    for (row_i, &bits) in glyph.iter().enumerate() {
+        for col_i in 0..8usize {
+            let px = x0 + col_i;
+            if px >= clip_x1 {
+                continue;
+            }
+            if ((bits >> (7 - col_i)) & 1) != 0 {
+                put_4bpp_px(base, stride, min_y, w, h, px, y0 + row_i, fg);
+            }
+        }
+    }
+}
+
+fn draw_text_px(
+    base: *mut u8,
+    stride: usize,
+    min_y: usize,
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    s: &str,
+    fg: u8,
+    clip_x1: usize,
+) {
+    let mut cx = x0;
+    for ch in s.chars() {
+        if cx + 8 > clip_x1 {
+            break;
+        }
+        draw_glyph_px(base, stride, min_y, w, h, cx, y0, ch, fg, clip_x1);
+        cx += 8;
+    }
+}
+
+fn composite_shm_surface(
+    base: *mut u8,
+    stride: usize,
+    min_y: usize,
+    w: usize,
+    h: usize,
+    shm_slot: u8,
+    dst_x: usize,
+    dst_y: usize,
+    clip_x1: usize,
+    clip_y1: usize,
+) {
+    if shm_slot >= 4 {
+        return;
+    }
+    let shm_addr = (0x00A8_0000u64 + (shm_slot as u64) * 0x2_0000u64) as *const u8;
+    // SAFETY: Mapped U=1 Read-Only (0x05) into compositor PD1[5] pages 128..256.
+    unsafe {
+        let hdr = read_volatile(shm_addr as *const AppShmSurfaceHeader);
+        if hdr.magic != APP_SHM_HDR_MAGIC || hdr.width == 0 || hdr.height == 0 || hdr.stride == 0 {
+            return;
+        }
+        let sw = (hdr.width as usize).min(320);
+        let sh = (hdr.height as usize).min(240);
+        let sstride = (hdr.stride as usize).min(160);
+        if sstride == 0 || (sstride * sh + APP_SHM_HDR_SIZE) > 0x2_0000 {
+            return;
+        }
+        for sy in 0..sh {
+            let py = dst_y + sy;
+            if py < min_y || py >= clip_y1 {
+                continue;
+            }
+            for sx in 0..sw {
+                let px = dst_x + sx;
+                if px >= clip_x1 {
+                    break;
+                }
+                let byte = read_volatile(shm_addr.add(APP_SHM_HDR_SIZE + sy * sstride + (sx >> 1)));
+                let col = if (sx & 1) == 0 { byte & 0x0F } else { (byte >> 4) & 0x0F };
+                put_4bpp_px(base, stride, min_y, w, h, px, py, col);
+            }
+        }
+    }
+}
+
+fn render_floating_windows(snap: &GuiRenderSnapshot, _cells: &mut TextCellSurface) -> usize {
+    let min_y = snap.trusted_bar_px as usize;
+    let w = snap.logical_w as usize;
+    let h = snap.logical_h as usize;
+    let stride = snap.surface_stride as usize;
+    let base = snap.surface_base as *mut u8;
+
+    fill_4bpp_rect(base, stride, min_y, w, h, 0, min_y, w, h.saturating_sub(min_y + 8), 1);
+
+    let count = (snap.floating_count as usize).min(wm::MAX_FLOAT_WINS);
+    for zi in 0..count {
+        let idx = snap.z_order[zi] as usize;
+        if idx >= count {
+            continue;
+        }
+        let win = &snap.floating_wins[idx];
+        if (win.flags & 0x01) == 0 || (win.flags & 0x02) != 0 {
+            continue;
+        }
+        let wx = win.x.max(0) as usize;
+        let wy = win.y.max(min_y as i16) as usize;
+        let ww = (win.w as usize).min(w.saturating_sub(wx));
+        let wh = (win.h as usize).min((h - 8).saturating_sub(wy));
+        if ww < 20 || wh < 24 {
+            continue;
+        }
+        let focused = (win.flags & 0x08) != 0;
+        let border_col = if focused { win.accent & 0x0F } else { 3 };
+        let title_col = if focused { win.accent & 0x0F } else { 2 };
+
+        // Drop shadow + window frame + inner client background
+        fill_4bpp_rect(base, stride, min_y, w, h, wx + 2, wy + 2, ww, wh, 0);
+        fill_4bpp_rect(base, stride, min_y, w, h, wx, wy, ww, wh, border_col);
+        fill_4bpp_rect(base, stride, min_y, w, h, wx + 1, wy + 1, ww.saturating_sub(2), wh.saturating_sub(2), 1);
+
+        // Title bar + title string + [-][+][X] window controls
+        fill_4bpp_rect(base, stride, min_y, w, h, wx + 1, wy + 1, ww.saturating_sub(2), wm::FLOAT_TITLE_H - 1, title_col);
+        let tlen = (win.title_len as usize).min(win.title.len());
+        let title_str = core::str::from_utf8(&win.title[..tlen]).unwrap_or("Window");
+        draw_text_px(
+            base,
+            stride,
+            min_y,
+            w,
+            h,
+            wx + 6,
+            wy + 4,
+            title_str,
+            6,
+            wx + ww.saturating_sub(44),
+        );
+
+        let min_bx = wx + ww.saturating_sub(40);
+        let max_bx = wx + ww.saturating_sub(27);
+        let cls_bx = wx + ww.saturating_sub(14);
+        fill_4bpp_rect(base, stride, min_y, w, h, min_bx, wy + 2, wm::FLOAT_BTN_SIZE, wm::FLOAT_BTN_SIZE, 3);
+        fill_4bpp_rect(base, stride, min_y, w, h, max_bx, wy + 2, wm::FLOAT_BTN_SIZE, wm::FLOAT_BTN_SIZE, 10);
+        fill_4bpp_rect(base, stride, min_y, w, h, cls_bx, wy + 2, wm::FLOAT_BTN_SIZE, wm::FLOAT_BTN_SIZE, 8);
+        draw_glyph_px(base, stride, min_y, w, h, min_bx + 2, wy + 4, '-', 6, w);
+        draw_glyph_px(base, stride, min_y, w, h, max_bx + 2, wy + 4, '+', 0, w);
+        draw_glyph_px(base, stride, min_y, w, h, cls_bx + 2, wy + 4, 'X', 6, w);
+
+        // Composite app's Shared-Memory Surface strictly inside floating client rect
+        let client_x0 = wx + 2;
+        let client_y0 = wy + wm::FLOAT_TITLE_H + 1;
+        let client_x1 = wx + ww.saturating_sub(2);
+        let client_y1 = wy + wh.saturating_sub(2);
+        composite_shm_surface(base, stride, min_y, w, h, win.shm_slot, client_x0, client_y0, client_x1, client_y1);
+
+        // Resize grip diagonal notches (bottom-right corner)
+        for d in 0..6usize {
+            put_4bpp_px(base, stride, min_y, w, h, wx + ww - 8 + d, wy + wh - 2 - d, border_col);
+            put_4bpp_px(base, stride, min_y, w, h, wx + ww - 5 + (d / 2), wy + wh - 2 - (d / 2), 6);
+        }
+    }
+
+    // Bottom taskbar + shortcuts strip (`y=472..480`)
+    fill_4bpp_rect(base, stride, min_y, w, h, 0, h - 8, w, 8, 0);
+    draw_text_px(
+        base,
+        stride,
+        min_y,
+        w,
+        h,
+        4,
+        h - 8,
+        "[F1]Help [F2]Quick [F3]Persona [F4]Why [F6]Tile/Float [Drag/Min/Max/X]",
+        14,
+        w,
+    );
+    draw_cursor(base, stride, min_y, w, h, snap.cursor_x as usize, snap.cursor_y as usize);
+    1
+}
+
 #[link_section = ".text._start"]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -667,6 +865,7 @@ pub extern "C" fn _start() -> ! {
             4 => render_golden_text_scene(&snap, cells, false),
             5 => render_golden_text_scene(&snap, cells, true),
             7 => render_huntdoc_panes(&snap, cells),
+            _ if snap.floating_mode != 0 => render_floating_windows(&snap, cells),
             _ => render_desktop_cells(&snap, cells),
         }
     };

@@ -171,3 +171,77 @@ pub const ICON_ATLAS_ENTRIES: [[(usize, usize); 4]; 42] = [
     [(4800, 16), (4816, 24), (4840, 32), (4872, 48)], // security
     [(4920, 16), (4936, 24), (4960, 32), (4992, 48)], // docs
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockManifestEntry {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub action: &'static str,
+    pub backed: bool,
+    pub default_active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryManifestEntry {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppManifestEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub icon: &'static str,
+    pub caps: &'static str,
+    pub status: &'static str,
+    pub keywords: &'static str,
+    pub backed: bool,
+}
+
+pub const LEFT_DOCK_MANIFEST: [DockManifestEntry; 6] = [
+    DockManifestEntry { id: "home", label: "Home", icon: "home", action: "home", backed: true, default_active: true },
+    DockManifestEntry { id: "trash", label: "Trash", icon: "trash", action: "trash", backed: false, default_active: false },
+    DockManifestEntry { id: "terminal", label: "Terminal", icon: "terminal", action: "terminal", backed: true, default_active: false },
+    DockManifestEntry { id: "browser", label: "Browser", icon: "browser", action: "browser", backed: false, default_active: false },
+    DockManifestEntry { id: "files", label: "Files", icon: "files", action: "files", backed: true, default_active: false },
+    DockManifestEntry { id: "settings", label: "Settings", icon: "settings", action: "settings", backed: true, default_active: false },
+];
+
+pub const BOTTOM_DOCK_MANIFEST: [DockManifestEntry; 7] = [
+    DockManifestEntry { id: "home", label: "Home", icon: "fox_emblem", action: "home", backed: true, default_active: false },
+    DockManifestEntry { id: "terminal", label: "Terminal", icon: "terminal", action: "terminal", backed: true, default_active: false },
+    DockManifestEntry { id: "browser", label: "Browser", icon: "browser", action: "browser", backed: false, default_active: false },
+    DockManifestEntry { id: "files", label: "Files", icon: "files", action: "files", backed: true, default_active: false },
+    DockManifestEntry { id: "vpn", label: "Hunt-VPN", icon: "hunt_vpn", action: "vpn", backed: true, default_active: false },
+    DockManifestEntry { id: "inspector", label: "Inspector", icon: "disassembler", action: "disasm", backed: true, default_active: false },
+    DockManifestEntry { id: "launcher", label: "Launcher", icon: "app_grid", action: "launcher", backed: true, default_active: false },
+];
+
+pub const LAUNCHER_CATEGORIES: [CategoryManifestEntry; 8] = [
+    CategoryManifestEntry { id: "all", label: "All Applications", icon: "app_grid" },
+    CategoryManifestEntry { id: "network", label: "Network", icon: "browser" },
+    CategoryManifestEntry { id: "security", label: "Security", icon: "security" },
+    CategoryManifestEntry { id: "development", label: "Development", icon: "terminal" },
+    CategoryManifestEntry { id: "multimedia", label: "Multimedia", icon: "media_player" },
+    CategoryManifestEntry { id: "utilities", label: "Utilities", icon: "hex_editor" },
+    CategoryManifestEntry { id: "system", label: "System", icon: "settings" },
+    CategoryManifestEntry { id: "power", label: "Power", icon: "power" },
+];
+
+pub const LAUNCHER_APPS: [AppManifestEntry; 12] = [
+    AppManifestEntry { id: "terminal", name: "Terminal", category: "development", icon: "terminal", caps: "Shell+FD", status: "Active", keywords: "terminal hsh shell cli", backed: true },
+    AppManifestEntry { id: "tor-browser", name: "Tor Browser", category: "network", icon: "tor_browser", caps: "NET(Tor)", status: "Not available", keywords: "tor browser onion web", backed: false },
+    AppManifestEntry { id: "hunt-vpn", name: "Hunt-VPN", category: "network", icon: "hunt_vpn", caps: "WireGuard", status: "KillSwitch", keywords: "vpn wireguard tunnel", backed: true },
+    AppManifestEntry { id: "packet-viewer", name: "Packet Viewer", category: "network", icon: "packet_viewer", caps: "Telemetry", status: "Telemetry", keywords: "packet pcap network", backed: true },
+    AppManifestEntry { id: "hex-editor", name: "Hex Editor", category: "utilities", icon: "hex_editor", caps: "Inspect", status: "Built-in", keywords: "hex bytes dump editor", backed: true },
+    AppManifestEntry { id: "disassembler", name: "Disassembler", category: "development", icon: "disassembler", caps: "Inspect", status: "x86_64", keywords: "disasm asm objdump", backed: true },
+    AppManifestEntry { id: "files", name: "Files", category: "utilities", icon: "files", caps: "File(VFS)", status: "VFS+LFS", keywords: "files folder vfs ext2 lfs", backed: true },
+    AppManifestEntry { id: "notes", name: "Notes", category: "utilities", icon: "notes", caps: "File(RW)", status: "Not available", keywords: "notes editor text", backed: false },
+    AppManifestEntry { id: "persona-switcher", name: "Persona Switcher", category: "security", icon: "persona_switcher", caps: "Persona", status: "Active", keywords: "persona anon work research", backed: true },
+    AppManifestEntry { id: "media-player", name: "Media Player", category: "multimedia", icon: "media_player", caps: "Audio=No", status: "Not available", keywords: "media audio video player", backed: false },
+    AppManifestEntry { id: "chat", name: "Chat", category: "network", icon: "chat", caps: "NET(Tor)", status: "Not available", keywords: "chat msg e2ee", backed: false },
+    AppManifestEntry { id: "settings", name: "Settings", category: "system", icon: "settings", caps: "CNode", status: "QuickSettings", keywords: "settings config privacy", backed: true },
+];

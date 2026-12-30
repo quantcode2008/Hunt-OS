@@ -205,6 +205,13 @@ syscall_entry_asm:
     push rcx                        ; User RIP
     push r11                        ; User RFLAGS
     push qword [rel syscall_user_rsp]
+    ; Preserve x86_64 syscall ABI caller-saved registers across kernel dispatch (zero register leak on sysret)
+    push rdi
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
 
     ; Map syscall args (RAX, RDI, RSI, RDX) -> SysV args (RDI, RSI, RDX, RCX)
     mov rcx, rdx
@@ -216,6 +223,12 @@ syscall_entry_asm:
     call rust_syscall_dispatcher
     add rsp, 8
 
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    pop rdi
     pop qword [rel syscall_user_rsp]
     pop r11
     pop rcx

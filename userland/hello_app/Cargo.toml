@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc_lite = { path = "../libc_lite", package = "hunt_libc_lite" }
+hunt_ui = { path = "../hunt_ui" }
 
 [profile.dev]
 panic = "abort"
@@ -16,3 +17,5 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 opt-level = "s"
+lto = true
+codegen-units = 1

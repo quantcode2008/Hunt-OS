@@ -16,6 +16,7 @@
 pub mod arti_tor;
 pub mod identity;
 pub mod killswitch;
+pub mod ring3_net;
 pub mod smol_stack;
 pub mod telemetry;
 pub mod wire_leak_probe;

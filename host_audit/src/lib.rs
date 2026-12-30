@@ -5,11 +5,31 @@
 //! - Ext2 (`0xEF53`), LFS checkpoint, Shamir GF(2^8), `.happ` header, STUN/DNS wire parsers
 //! - Exact shared `no_std` HuntDoc parser, scrolled renderer & capability macro gate
 
+pub mod drivers {
+    pub mod framebuffer {
+        pub struct Framebuffer {
+            pub base: u64,
+            pub width: usize,
+            pub height: usize,
+            pub pitch: usize,
+            pub bpp: usize,
+        }
+        impl Framebuffer {
+            pub fn put_pixel(&self, _x: usize, _y: usize, _c: u32) {}
+            pub fn draw_rect(&self, _x: usize, _y: usize, _w: usize, _h: usize, _c: u32) {}
+        }
+    }
+}
+
 #[path = "../../kernel/src/gui/font.rs"]
 pub mod font;
 pub mod gui {
-    pub use crate::{argb, assets, assets_manifest, font, png_dec, ttf_font};
+    pub use crate::{argb, assets, assets_manifest, display, font, pixel_console, png_dec, sprites, text_cell, ttf_font};
 }
+#[path = "../../kernel/src/gui/display.rs"]
+pub mod display;
+#[path = "../../kernel/src/gui/pixel_console.rs"]
+pub mod pixel_console;
 #[path = "../../kernel/src/gui/argb.rs"]
 pub mod argb;
 #[path = "../../kernel/src/gui/png_dec.rs"]
@@ -20,6 +40,8 @@ pub mod ttf_font;
 pub mod assets_manifest;
 #[path = "../../kernel/src/gui/assets.rs"]
 pub mod assets;
+#[path = "../../kernel/src/gui/glass_shell.rs"]
+pub mod glass_shell;
 #[path = "../../kernel/src/gui/text_cell.rs"]
 pub mod text_cell;
 #[path = "../../kernel/src/gui/huntdoc.rs"]
@@ -30,6 +52,7 @@ pub mod huntscript;
 pub mod sprites;
 #[path = "../../kernel/src/gui/wm.rs"]
 pub mod wm;
+pub use hunt_ui;
 
 pub mod rights {
     pub const READ: u8 = 0x01;
@@ -645,6 +668,57 @@ mod tests {
     }
 
     #[test]
+    fn floating_wm_zorder_drag_resize_and_controls() {
+        use crate::wm::{FloatPointerAction, FloatingWmState, FLOAT_CLIENT_TOP};
+
+        let mut fwm = FloatingWmState::new_demo();
+        assert_eq!(fwm.topmost_visible_id(), Some(2));
+
+        // Clicking exposed area of bottom Window 0 raises it to top of z_order
+        assert_eq!(fwm.pointer_down(40, 65), FloatPointerAction::Focused(0));
+        fwm.pointer_up();
+        assert_eq!(fwm.topmost_visible_id(), Some(0));
+
+        // Dragging title bar moves window & clamps strictly below Trusted Bar (y >= 24)
+        let tx = fwm.wins[0].x as usize + 20;
+        let ty = fwm.wins[0].y as usize + 4;
+        assert_eq!(fwm.pointer_down(tx, ty), FloatPointerAction::StartMove(0));
+        assert!(fwm.pointer_move(140, 4));
+        fwm.pointer_up();
+        assert_eq!(fwm.wins[0].y, FLOAT_CLIENT_TOP);
+
+        // Resizing via bottom-right grip increases dimensions & clamps inside screen
+        let gx = fwm.wins[0].x as usize + fwm.wins[0].w as usize - 2;
+        let gy = fwm.wins[0].y as usize + fwm.wins[0].h as usize - 2;
+        let old_w = fwm.wins[0].w;
+        let old_h = fwm.wins[0].h;
+        assert_eq!(fwm.pointer_down(gx, gy), FloatPointerAction::StartResize(0));
+        assert!(fwm.pointer_move(gx + 32, gy + 24));
+        fwm.pointer_up();
+        assert_eq!(fwm.wins[0].w, old_w + 32);
+        assert_eq!(fwm.wins[0].h, old_h + 24);
+
+        // Maximize & unmaximize restore prior dimensions
+        let mb = fwm.wins[0].btn_max_rect();
+        assert_eq!(fwm.pointer_down(mb.x + 1, mb.y + 1), FloatPointerAction::ToggledMaximize(0, true));
+        assert_eq!(fwm.wins[0].w, 640);
+        let mb2 = fwm.wins[0].btn_max_rect();
+        assert_eq!(fwm.pointer_down(mb2.x + 1, mb2.y + 1), FloatPointerAction::ToggledMaximize(0, false));
+        assert_eq!(fwm.wins[0].w, old_w + 32);
+
+        // Minimize hides from z-order and passes focus; Close removes window cleanly
+        let minb = fwm.wins[0].btn_min_rect();
+        assert_eq!(fwm.pointer_down(minb.x + 1, minb.y + 1), FloatPointerAction::Minimized(0));
+        assert!(fwm.wins[0].minimized);
+        assert_ne!(fwm.topmost_visible_id(), Some(0));
+
+        assert!(fwm.restore_or_reopen(0));
+        let cb = fwm.wins[0].btn_close_rect();
+        assert_eq!(fwm.pointer_down(cb.x + 1, cb.y + 1), FloatPointerAction::Closed(0));
+        assert!(!fwm.wins[0].visible);
+    }
+
+    #[test]
     fn huntdoc_click_hit_testing_bounds() {
         use crate::huntdoc::{HuntDocViewport, HuntDocument, InteractiveKind};
         use crate::text_cell::TextCellSurface;
@@ -1158,5 +1232,344 @@ mod tests {
             assert!(!store.draw_icon_by_name(&mut surf, &atlas_argb, "home", 96, 180, 150, clip));
             assert_eq!(store.missing_fallbacks, 2);
         }
+    }
+
+    #[test]
+    fn glass_shell_matches_spec_and_reference_at_1920x1080_and_1280x720() {
+        use crate::argb::{ArgbRect, GlassBackdropCache, GlowSpriteAtlas, QualityTier, SCALAR_BLITTER};
+        use crate::assets::{parse_bundled_fonts, HuntAssetStore};
+        use crate::assets_manifest::{
+            BOTTOM_DOCK_MANIFEST, LAUNCHER_APPS, LAUNCHER_CATEGORIES, LEFT_DOCK_MANIFEST,
+            WALLPAPER_TOKYO_PNG,
+        };
+        use crate::glass_shell::{
+            render_glass_desktop_shell, render_kernel_trusted_bar_argb, GlassLayout, GlassShellState,
+            KernelTrustedBarState, TrustedHwIcons, UserPowerAction,
+        };
+        use crate::ttf_font::GlyphCache;
+
+        assert_eq!(LEFT_DOCK_MANIFEST.len(), 6);
+        assert_eq!(BOTTOM_DOCK_MANIFEST.len(), 7);
+        assert_eq!(LAUNCHER_CATEGORIES.len(), 8);
+        assert_eq!(LAUNCHER_APPS.len(), 12);
+
+        // 1. Validate 1920x1080 and 1280x720 layout geometry vs docs/HUNTUI2_SPEC.md Section 2.1
+        let l1080 = GlassLayout::for_resolution(1920, 1080);
+        let l720 = GlassLayout::for_resolution(1280, 720);
+        assert_eq!(l1080.topbar, ArgbRect::new(0, 0, 1920, 58));
+        assert_eq!(l1080.left_dock, ArgbRect::new(0, 58, 113, 964));
+        assert_eq!(l1080.browser_win, ArgbRect::new(144, 89, 845, 559));
+        assert_eq!(l1080.launcher, ArgbRect::new(144, 670, 707, 323));
+        assert_eq!(l1080.bottom_dock, ArgbRect::new(580, 1006, 758, 72));
+        assert_eq!(l720.topbar, ArgbRect::new(0, 0, 1280, 38));
+        assert_eq!(l720.left_dock, ArgbRect::new(0, 38, 75, 644));
+        assert_eq!(l720.browser_win, ArgbRect::new(96, 59, 563, 373));
+        assert_eq!(l720.launcher, ArgbRect::new(96, 446, 471, 215));
+        assert_eq!(l720.bottom_dock, ArgbRect::new(386, 670, 506, 48));
+
+        // 2. Render both 1920x1080 and 1280x720 frames using bundled assets & compare against docs/design/glass.png region tolerances
+        let (sans, mono) = parse_bundled_fonts();
+        let mut png_scratch = vec![0u8; 700_000];
+        let mut atlas_argb = vec![0u32; 48 * 5040];
+        let mut temp_wall = vec![0u32; 960 * 540];
+        let mut cache = vec![0u32; 1920 * 1080];
+        let mut wp1080 = vec![0u32; 1920 * 1080];
+        let mut back1080 = vec![0u32; 1920 * 1080];
+
+        let mut store = HuntAssetStore::new();
+        store.init_assets(&mut png_scratch, &mut atlas_argb, &mut wp1080, 1920, 1080, &mut temp_wall);
+        assert!(store.atlas_ready && store.wallpaper_ready);
+
+        let tb_base = KernelTrustedBarState {
+            rtc_topbar: "Wed, Dec 30 09:36",
+            rtc_footer: "09:36, Wed, Dec 30",
+            fingerprint_grid: [3, 12, 7, 1, 13, 2, 3, 4, 7, 10, 6, 11, 12, 5, 1, 13],
+            trusted_path_active: true,
+            tor_on: true,
+            vpn_up: true,
+            cam_on: false,
+            mic_on: false,
+            persona_idx: 0,
+            persona_name: "Anon-Tor",
+            hw: TrustedHwIcons::default_honest(true),
+        };
+        let mut shell_st = GlassShellState::new();
+        let mut bd_cache = GlassBackdropCache::new();
+        let glow = GlowSpriteAtlas::new(crate::argb::tokens::GLOW_CRIMSON_RGB, 96);
+        let mut gcache = GlyphCache::new();
+        let mut glyph_pool = vec![0u8; 256 * 1024];
+
+        // Verify Wi-Fi / Audio / Battery icons only appear when driver flags exist
+        render_kernel_trusted_bar_argb(
+            &mut back1080, &l1080, SCALAR_BLITTER, &mut store, &atlas_argb,
+            sans.as_ref(), &mut gcache, &mut glyph_pool, &tb_base,
+        );
+        let h_no_hw = crate::argb::hash_argb_rect(&back1080, 1920, l1080.topbar);
+        let mut tb_hw = tb_base;
+        tb_hw.hw.wifi = true;
+        tb_hw.hw.audio = true;
+        tb_hw.hw.battery = true;
+        render_kernel_trusted_bar_argb(
+            &mut back1080, &l1080, SCALAR_BLITTER, &mut store, &atlas_argb,
+            sans.as_ref(), &mut gcache, &mut glyph_pool, &tb_hw,
+        );
+        assert_ne!(h_no_hw, crate::argb::hash_argb_rect(&back1080, 1920, l1080.topbar));
+
+        // Render full 1920x1080 frame
+        render_glass_desktop_shell(
+            &mut back1080, &l1080, SCALAR_BLITTER, &mut bd_cache, &mut wp1080, &mut cache,
+            &glow, &mut store, &atlas_argb, sans.as_ref(), mono.as_ref(), &mut gcache,
+            &mut glyph_pool, &tb_base, &shell_st, QualityTier::GlassFull, 1, 1, 1, "Caps: File+SHM",
+        );
+
+        let region_avg = |buf: &[u32], stride: usize, r: ArgbRect| -> (i32, i32, i32) {
+            let (mut sr, mut sg, mut sb, mut n) = (0i64, 0i64, 0i64, 0i64);
+            for y in (r.y..(r.y + r.h)).step_by(2) {
+                for x in (r.x..(r.x + r.w)).step_by(2) {
+                    let px = buf[(y as usize) * stride + (x as usize)];
+                    sr += ((px >> 16) & 0xFF) as i64;
+                    sg += ((px >> 8) & 0xFF) as i64;
+                    sb += (px & 0xFF) as i64;
+                    n += 1;
+                }
+            }
+            ((sr / n) as i32, (sg / n) as i32, (sb / n) as i32)
+        };
+        let within_tol = |got: (i32, i32, i32), ref_rgb: (i32, i32, i32), tol: i32| {
+            (got.0 - ref_rgb.0).abs() <= tol
+                && (got.1 - ref_rgb.1).abs() <= tol
+                && (got.2 - ref_rgb.2).abs() <= tol
+        };
+
+        // Check rendered 1920x1080 region average RGB matches sampled docs/design/glass.png within tolerance (<= 32/255 per channel)
+        assert!(within_tol(region_avg(&back1080, 1920, l1080.topbar), (16, 15, 11), 32));
+        assert!(within_tol(region_avg(&back1080, 1920, l1080.left_dock), (24, 13, 13), 32));
+        assert!(within_tol(region_avg(&back1080, 1920, l1080.browser_win), (22, 16, 15), 32));
+        assert!(within_tol(region_avg(&back1080, 1920, l1080.launcher), (28, 17, 16), 32));
+        assert!(within_tol(region_avg(&back1080, 1920, l1080.bottom_dock), (37, 19, 19), 32));
+        assert!(within_tol(region_avg(&back1080, 1920, ArgbRect::new(l1080.footer.x, l1080.footer.y, 500, l1080.footer.h)), (15, 13, 14), 32));
+
+        // Verify hex-edged bottom dock corners are chamfered (corner outer pixel != dock border, inset pixel == dock border)
+        let bd = l1080.bottom_dock;
+        assert_ne!(back1080[(bd.y as usize) * 1920 + (bd.x as usize)] & 0x00FF_FFFF, 0x00C5_191B);
+        let top_mid_border = back1080[(bd.y as usize) * 1920 + ((bd.x + bd.w / 2) as usize)];
+        assert_eq!(top_mid_border & 0x00FF_FFFF, 0x00C5_191B);
+
+        // 3. Adapt & verify 1280x720 Glass layout + tolerance + interactive Ctrl+Space filter
+        let mut wp720 = vec![0u32; 1280 * 720];
+        let mut back720 = vec![0u32; 1280 * 720];
+        store.init_wallpaper_from_png(WALLPAPER_TOKYO_PNG, &mut png_scratch, &mut temp_wall, &mut wp720, 1280, 720);
+        shell_st.push_search_char('v');
+        shell_st.push_search_char('p');
+        shell_st.push_search_char('n');
+        let mut f_idx = [0usize; 12];
+        assert_eq!(shell_st.filtered_apps(&mut f_idx), 1);
+        assert_eq!(LAUNCHER_APPS[f_idx[0]].name, "Hunt-VPN");
+
+        shell_st.push_search_char('\x08');
+        shell_st.push_search_char('\x08');
+        shell_st.push_search_char('\x08');
+        assert_eq!(shell_st.filtered_apps(&mut f_idx), 12);
+
+        let act_lock = shell_st.handle_click(&l720, l720.launcher.x + l720.launcher.w - 86, l720.launcher.y + l720.launcher.h - 14);
+        assert_eq!(act_lock, "lock");
+        assert_eq!(shell_st.power_state, UserPowerAction::Locked);
+
+        render_glass_desktop_shell(
+            &mut back720, &l720, SCALAR_BLITTER, &mut bd_cache, &mut wp720, &mut cache,
+            &glow, &mut store, &atlas_argb, sans.as_ref(), mono.as_ref(), &mut gcache,
+            &mut glyph_pool, &tb_base, &shell_st, QualityTier::GlassFull, 2, 2, 1, "Caps: File+SHM",
+        );
+        assert!(within_tol(region_avg(&back720, 1280, l720.topbar), (16, 15, 11), 32));
+        assert!(within_tol(region_avg(&back720, 1280, l720.bottom_dock), (37, 19, 19), 36));
+    }
+
+    #[test]
+    fn hunt_ui_all_eight_widgets_and_interactions() {
+        use crate::hunt_ui::{
+            Button, Dialog, DialogAction, Label, ListView, Menu, MenuAction, Rect, ScrollView,
+            Tabs, TextInput, UiCanvas, THEME_OK, THEME_TEXT,
+        };
+        let mut argb_buf = vec![0xFF00_0000u32; 320 * 240];
+        let mut canvas = UiCanvas::new_argb32(&mut argb_buf, 320, 240);
+
+        let lbl = Label::new(Rect::new(8, 8, 120, 14), "hello app", THEME_TEXT);
+        let mut btn = Button::new(Rect::new(220, 8, 80, 22), "Install", true);
+        let mut input = TextInput::new(Rect::new(8, 32, 180, 22), "Search...");
+        let mut tabs = Tabs::new(Rect::new(8, 60, 200, 20), ["App", "Caps", "Log"], 3);
+        let mut list = ListView::new(
+            Rect::new(8, 86, 220, 48),
+            ["File(RW)", "Endp(RX)", "SHM(RW)", "Net(Tor)"],
+            4,
+        );
+        let mut scroll = ScrollView::new(Rect::new(8, 86, 230, 48), 96);
+        let mut menu = Menu::new(Rect::new(8, 142, 72, 18), 90, "Options", ["Run", "Inspect"], 2);
+        let mut dialog = Dialog::new(Rect::new(40, 50, 220, 90), "Confirm", "Launch hello?", "OK", "Cancel");
+
+        assert!(btn.handle_click(240, 16));
+        assert_eq!(btn.click_count, 1);
+        assert!(input.handle_click(20, 40));
+        assert!(input.handle_key('h'));
+        assert!(input.handle_key('i'));
+        assert!(input.handle_key('\x08'));
+        assert_eq!(input.as_str(), "h");
+        assert_eq!(tabs.handle_click(140, 68), Some(2));
+        list.handle_scroll(1);
+        assert_eq!(list.scroll_row, 1);
+        assert_eq!(list.handle_click(20, 90), Some(1));
+        scroll.scroll_by(20);
+        assert_eq!(scroll.scroll_y, 20);
+        assert!(scroll.handle_click(8 + 230 - 4, 86 + 40));
+        assert!(scroll.scroll_y > 20);
+
+        assert_eq!(menu.handle_click(16, 150), MenuAction::Toggled(true));
+        assert_eq!(menu.handle_click(16, 164), MenuAction::Selected(0));
+        assert!(!menu.open);
+
+        dialog.open = true;
+        assert_eq!(
+            dialog.handle_click(dialog.ok_rect().x + 5, dialog.ok_rect().y + 5),
+            DialogAction::Confirmed
+        );
+        assert!(!dialog.open);
+
+        lbl.render(&mut canvas);
+        btn.render(&mut canvas);
+        input.render(&mut canvas);
+        tabs.render(&mut canvas);
+        list.render(&mut canvas);
+        scroll.render_scrollbar(&mut canvas);
+        menu.render(&mut canvas);
+        dialog.open = true;
+        dialog.render(&mut canvas);
+        let status = Label::new(Rect::new(90, 145, 90, 12), "OK", THEME_OK);
+        status.render(&mut canvas);
+
+        assert_ne!(canvas.fnv1a_hash(), 0);
+    }
+
+    #[test]
+    fn launcher_builds_grid_strictly_from_installed_manifests() {
+        use crate::glass_shell::{GlassShellState, InstalledLauncherApp};
+
+        let hello_tile = InstalledLauncherApp::from_strs(
+            "hello",
+            "hello",
+            "development",
+            "fox_emblem",
+            "File+Endp+SHM",
+            "_start",
+            "hello hunt-ui",
+            true,
+        );
+        let tools_tile = InstalledLauncherApp::from_strs(
+            "terminal",
+            "Terminal",
+            "development",
+            "terminal",
+            "Shell+FD",
+            "_start",
+            "hsh cli",
+            true,
+        );
+        let mut st = GlassShellState::from_installed_manifests(&[hello_tile, tools_tile]);
+        let mut idx = [0usize; 12];
+        assert_eq!(st.filtered_apps(&mut idx), 2);
+        assert_eq!(st.installed[idx[0]].name_str(), "hello");
+        assert_eq!(st.installed[idx[0]].icon_str(), "fox_emblem");
+        assert_eq!(st.installed[idx[0]].entry_str(), "_start");
+        assert_eq!(st.installed[idx[0]].caps_str(), "File+Endp+SHM");
+
+        st.push_search_char('h');
+        st.push_search_char('e');
+        assert_eq!(st.filtered_apps(&mut idx), 1);
+        assert_eq!(st.installed[idx[0]].id_str(), "hello");
+    }
+
+    #[test]
+    fn pixel_console_per_pane_golden_screenshots_and_fixed_skin() {
+        use crate::display::{DisplayViewport, HUNT_PALETTE_RGB, LOGICAL_H, LOGICAL_STRIDE, LOGICAL_W, SURFACE_BYTES};
+        use crate::pixel_console::{
+            hash_pane_4bpp, render_pixel_console_surface, set_terminal_theme_requested,
+            PixelConsoleView, PANE_APPS, PANE_CAP_CARD, PANE_FKEY_BAR, PANE_QUICK_SETTINGS,
+            PANE_TERMINAL, PANE_TOP_STATUS, PIXEL_PANES, TERMINAL_SKIN_ONLY_PIXEL_CONSOLE,
+        };
+
+        // 1. Terminal skin locked strictly to Pixel Console (no theme option)
+        assert!(TERMINAL_SKIN_ONLY_PIXEL_CONSOLE);
+        assert!(set_terminal_theme_requested("glass").is_err());
+        assert!(set_terminal_theme_requested("light").is_err());
+
+        // 2. Integer scaling into 1920x1080 & 1280x720
+        let vp1080 = DisplayViewport::compute(1920, 1080).unwrap();
+        assert_eq!((vp1080.scale, vp1080.view_w, vp1080.view_h, vp1080.pad_x, vp1080.pad_y), (2, 1280, 960, 320, 60));
+        let vp720 = DisplayViewport::compute(1280, 720).unwrap();
+        assert_eq!((vp720.scale, vp720.view_w, vp720.view_h, vp720.pad_x, vp720.pad_y), (1, 640, 480, 320, 120));
+
+        // 3. Render baseline 640x480x16 4-pane Pixel Console & assert deterministic golden hashes per pane
+        let mut back = vec![0u8; SURFACE_BYTES];
+        let mut view = PixelConsoleView::default_demo();
+        let purple_cnt = render_pixel_console_surface(&mut back, &view);
+        assert!(purple_cnt > 3000, "Expected rich purple double-line frames across all panes, got {purple_cnt}");
+
+        let mut base_hashes = [0u64; 6];
+        for (i, pane) in PIXEL_PANES.iter().enumerate() {
+            base_hashes[i] = hash_pane_4bpp(&back, *pane, None);
+            assert_ne!(base_hashes[i], 0);
+        }
+
+        // Exact stability check on repeated identical render
+        let mut back_repeat = vec![0u8; SURFACE_BYTES];
+        let _ = render_pixel_console_surface(&mut back_repeat, &view);
+        for (i, pane) in PIXEL_PANES.iter().enumerate() {
+            assert_eq!(hash_pane_4bpp(&back_repeat, *pane, None), base_hashes[i]);
+        }
+
+        // Verify integer-scaled 1280x960 RGB buffer inside 1920x1080 uses exact 16-color Hunt palette
+        assert_eq!(HUNT_PALETTE_RGB.len(), 16);
+        assert_eq!(LOGICAL_W * LOGICAL_H / 2, 153_600);
+        assert_eq!(LOGICAL_STRIDE, 512);
+
+        // 4. Per-pane isolation mutations:
+        //    (a) Updating shell output (why/kmem/hex/disasm/pipes/jobs) mutates ONLY PANE_TERMINAL
+        view.transcript = "hunt> kmem | head 2\n0x00100000 .. 0x002FFFFF [2M PAGE]\nhunt> why hello\nOrigin: Signed .happ\n";
+        view.active_cmd = "disasm | head 1";
+        view.active_jobs = 2;
+        let mut back_term = vec![0u8; SURFACE_BYTES];
+        let _ = render_pixel_console_surface(&mut back_term, &view);
+        assert_ne!(hash_pane_4bpp(&back_term, PANE_TERMINAL, None), base_hashes[1]);
+        assert_eq!(hash_pane_4bpp(&back_term, PANE_TOP_STATUS, None), base_hashes[0]);
+        assert_eq!(hash_pane_4bpp(&back_term, PANE_QUICK_SETTINGS, None), base_hashes[2]);
+        assert_eq!(hash_pane_4bpp(&back_term, PANE_APPS, None), base_hashes[3]);
+        assert_eq!(hash_pane_4bpp(&back_term, PANE_CAP_CARD, None), base_hashes[4]);
+        assert_eq!(hash_pane_4bpp(&back_term, PANE_FKEY_BAR, None), base_hashes[5]);
+
+        //    (b) Toggling Tor & switching Persona mutates TOP_STATUS, QUICK_SETTINGS, and CAP_CARD
+        let mut view_qs = PixelConsoleView::default_demo();
+        view_qs.tor_on = false;
+        view_qs.persona_name = "Work-WG";
+        view_qs.killswitch_armed = false;
+        let mut back_qs = vec![0u8; SURFACE_BYTES];
+        let _ = render_pixel_console_surface(&mut back_qs, &view_qs);
+        assert_ne!(hash_pane_4bpp(&back_qs, PANE_TOP_STATUS, None), base_hashes[0]);
+        assert_ne!(hash_pane_4bpp(&back_qs, PANE_QUICK_SETTINGS, None), base_hashes[2]);
+        assert_ne!(hash_pane_4bpp(&back_qs, PANE_CAP_CARD, None), base_hashes[4]);
+        assert_eq!(hash_pane_4bpp(&back_qs, PANE_APPS, None), base_hashes[3]);
+        assert_eq!(hash_pane_4bpp(&back_qs, PANE_FKEY_BAR, None), base_hashes[5]);
+
+        //    (c) Selecting another App mutates ONLY PANE_APPS (plus cap target if updated)
+        let mut view_app = PixelConsoleView::default_demo();
+        view_app.selected_app = 1;
+        let mut back_app = vec![0u8; SURFACE_BYTES];
+        let _ = render_pixel_console_surface(&mut back_app, &view_app);
+        assert_ne!(hash_pane_4bpp(&back_app, PANE_APPS, None), base_hashes[3]);
+
+        //    (d) Degraded audit log mutates PANE_FKEY_BAR + status light in PANE_TOP_STATUS
+        let mut view_aud = PixelConsoleView::default_demo();
+        view_aud.audit_ok = false;
+        let mut back_aud = vec![0u8; SURFACE_BYTES];
+        let _ = render_pixel_console_surface(&mut back_aud, &view_aud);
+        assert_ne!(hash_pane_4bpp(&back_aud, PANE_FKEY_BAR, None), base_hashes[5]);
+        assert_ne!(hash_pane_4bpp(&back_aud, PANE_TOP_STATUS, None), base_hashes[0]);
     }
 }

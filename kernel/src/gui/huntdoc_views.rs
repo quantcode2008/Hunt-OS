@@ -169,6 +169,7 @@ pub const fn cap_type_name(t: CapabilityType) -> &'static str {
         CapabilityType::IrqHandler => "IrqHandler",
         CapabilityType::Network => "Network",
         CapabilityType::File => "File",
+        CapabilityType::SharedSurface => "SharedSurface",
     }
 }
 

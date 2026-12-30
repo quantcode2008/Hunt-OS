@@ -1,14 +1,19 @@
 {
   "name": "hello_limited_app",
-  "version": "1.0.0",
+  "display_name": "hello",
+  "version": "2.0.0",
   "ring": 3,
   "icon": "SPRITE_TERMINAL_16X16",
+  "ui_icon": "fox_emblem",
+  "category": "development",
+  "entry": "_start",
   "net_policy": 1,
   "max_mem_pages": 512,
   "capabilities": [
     { "type": "File", "rights": ["READ", "WRITE"] },
-    { "type": "Endpoint", "rights": ["READ", "EXECUTE"] }
+    { "type": "Endpoint", "rights": ["READ", "EXECUTE"] },
+    { "type": "SharedSurface", "rights": ["READ", "WRITE"] }
   ],
   "smoke_test": "just test-gui",
-  "capability_denial_test": "SYS_SENSOR_OPEN(1|2) EACCES & unfocused pid=104 SYS_READ_KEY EACCES"
+  "capability_denial_test": "SYS_SENSOR_OPEN(1|2) EACCES, cap_identify(3)<0, SYS_FB_PRESENT EPERM & unfocused pid=104 SYS_READ_KEY EACCES"
 }

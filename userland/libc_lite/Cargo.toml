@@ -3,6 +3,10 @@ name = "hunt_libc_lite"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+alloc-global = []
+
 [lib]
 name = "libc_lite"
 path = "src/lib.rs"

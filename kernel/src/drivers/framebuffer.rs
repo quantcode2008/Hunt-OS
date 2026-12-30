@@ -76,7 +76,11 @@ impl Framebuffer {
                             vbe_write(VBE_DISPI_INDEX_BPP, 32);
                             vbe_write(VBE_DISPI_INDEX_ENABLE, 0x0041); // VBE_DISPI_ENABLED | LFB_ENABLED
                         }
-                        serial_print("[FB] Bochs VBE linear framebuffer initialized (1024x768x32)\n")?;
+                        if width == 1920 && height == 1080 {
+                            serial_print("[FB] Bochs VBE linear framebuffer initialized (1920x1080x32)\n")?;
+                        } else {
+                            serial_print("[FB] Bochs VBE linear framebuffer initialized (1024x768x32)\n")?;
+                        }
                         return Ok(Self::new(lfb_phys, width, height, width * 4, 32));
                     }
                 }

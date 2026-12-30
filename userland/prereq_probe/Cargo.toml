@@ -1,0 +1,21 @@
+[package]
+name = "prereq_probe"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "prereq_probe"
+path = "src/main.rs"
+
+[dependencies]
+libc_lite = { path = "../libc_lite", package = "hunt_libc_lite", features = ["alloc-global"] }
+hunt_std = { path = "../hunt_std" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

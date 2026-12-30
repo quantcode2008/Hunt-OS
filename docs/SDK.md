@@ -1,17 +1,18 @@
 # Hunt OS Application SDK & Ring 3 Developer Guide
 
-Hunt OS runs unprivileged userland software inside **Ring 3 (`CPL=3`)** hardware isolation packaged as signed **`.happ` (`HAPP` v1)** application bundles backed by the **`libc-lite`** runtime and native `x86_64` `syscall`/`sysretq` ABI.
+Hunt OS runs unprivileged userland software inside **Ring 3 (`CPL=3`)** hardware isolation packaged as signed **`.happ` (`HAPP` v2)** application bundles backed by the **`libc-lite`** runtime, **`hunt-ui`** widget toolkit, and native `x86_64` `syscall`/`sysretq` ABI.
 
 ---
 
 ## 1. SDK Repository Layout
 
 - `userland/libc_lite/src/lib.rs` — Core `#![no_std]` C-ABI & Rust syscall wrappers + static bump/arena allocator.
-- `userland/hello_app/` — Reference limited-capability `.happ` application demonstrating file/endpoint caps and sensor denial.
+- `userland/hunt_ui/src/lib.rs` — Pure `#![no_std]` Glass widget toolkit (`Button`, `Label`, `TextInput`, `ListView`, `Tabs`, `ScrollView`, `Menu`, `Dialog`) with zero `unsafe`.
+- `userland/hello_app/` — Reference `"hello"` / `"hello_limited_app"` signed `.happ` application using `hunt-ui` and proving capability denials beyond its manifest.
 - `userland/anomaly_service/` — Reference isolated Ring 3 telemetry analysis daemon (int8 PyTorch LSTM + n-gram).
 - `userland/user.ld` — Linker script placing Ring 3 code/rodata/data inside the verified `0x00800000..0x00A00000` user arena.
 - `tools/keygen_happ.py` — Offline air-gapped 256-bit Ed25519 key generator.
-- `tools/sign_happ.py` — Deterministic RFC 8032 Ed25519 `.happ` v1 bundle packager and signer.
+- `tools/sign_happ.py` — Deterministic RFC 8032 Ed25519 `.happ` v2 bundle packager and signer.
 
 ---
 
@@ -36,21 +37,21 @@ Refer to `docs/SYSCALLS.md` for raw `RAX/RDI/RSI/RDX/R10/R8/R9` register assignm
 
 ---
 
-## 3. `.happ` v1 Binary Bundle Format
+## 3. `.happ` v2 Binary Bundle Format
 
-Every bundle must match this exact little-endian layout (total fixed envelope = `176` bytes + stripped ELF64 payload):
+Every bundle must match this exact little-endian layout (total fixed envelope = `240` bytes + stripped ELF64 payload):
 
 ```text
 Offset   Size  Field
 0x0000     4   magic        = b"HAPP"
-0x0004     2   version      = 1
+0x0004     2   version      = 2
 0x0006     2   flags        = bit0: signed (1) / unsigned (0)
-0x0008     4   manifest_len = 64
+0x0008     4   manifest_len = 128
 0x000C     4   payload_len  = len(elf_bytes)
 0x0010    32   pubkey       = Ed25519 verifying key (must match kernel TRUSTED_APP_SIGNING_PUBKEY)
-0x0020    64   signature    = RFC 8032 Ed25519(seed, manifest[0..64] || elf[0..payload_len])
-0x0070    64   manifest     = CapabilityManifest:
-                                - app_name[32] (UTF-8, zero-padded)
+0x0020    64   signature    = RFC 8032 Ed25519(seed, manifest[0..128] || elf[0..payload_len])
+0x0070   128   manifest     = CapabilityManifest:
+                                - name[32] (UTF-8, zero-padded, non-empty)
                                 - cap_count[u8] (<= 4)
                                 - allow_camera[u8] (must be 0 for standard apps)
                                 - allow_mic[u8] (must be 0 for standard apps)
@@ -58,8 +59,12 @@ Offset   Size  Field
                                 - max_mem_pages[u32] (<= 512)
                                 - cap_types[u8; 4]
                                 - cap_rights[u16; 4]
-                                - reserved[12]
-0x00B0     N   payload      = Stripped x86_64 ELF64 (`userland/user.ld`)
+                                - icon[24] (UTF-8 icon asset key, non-empty)
+                                - category[16] (UTF-8 launcher category, non-empty)
+                                - entry[24] (UTF-8 entrypoint symbol, non-empty)
+                                - entry_offset[u32] (optional ELF e_entry check from 0x800000)
+                                - reserved[8] (must be zero)
+0x00F0     N   payload      = Stripped x86_64 ELF64 (`userland/user.ld`)
 ```
 
 ---

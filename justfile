@@ -11,7 +11,7 @@ build:
 run:
 	make run
 
-# Boot interactively into graphical Bochs LFB desktop (1024x768x32)
+# Boot interactively into fullscreen Glass Desktop (1920x1080x32)
 run-gui:
 	make run-gui
 
@@ -162,6 +162,14 @@ test-release:
 # Run pre-publication documentation, key-hygiene & release verification audit
 pre-publish-check:
 	make pre-publish-check
+
+# Verify hunt-ui toolkit (8 widgets), .happ v2 manifest schema, Ed25519 installer, launcher grid & hello denial proofs
+test-happ:
+	make test-happ
+
+# Verify Pixel Console (640x480x16, 4 panes, F-key bar, fixed Terminal skin, Ctrl+Alt+F1 direct FB, golden pane screenshots)
+test-pixel-console:
+	make test-pixel-console
 
 # Run all automated test suites (Step 0, Step 1 custom stages, UEFI, Limine, Multiboot, Tamper)
 test-all:

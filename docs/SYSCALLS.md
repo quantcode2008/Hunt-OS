@@ -91,13 +91,32 @@ Hunt OS adopts a convention derived from the System V AMD64 ABI, adapting regist
 - `0x43` — `irq_ack(irq_cap)`: Acknowledge and unmask hardware IRQ.
 
 ### Group 6: System, Ring 3 I/O & Telemetry (`0x50` - `0x6F`)
-- `0x50` — `sys_yield()`: Yield CPU time slice to next runnable thread of equal priority.
+- `0x50` — `sys_yield()`: Cooperative yield to scheduler / poll loop.
 - `0x51` — `sys_time()`: Return persona-adjusted coarse monotonic time in milliseconds.
-- `0x5F` — `sys_write(fd, ptr, len)`: Validate Ring 3 buffer within isolated user arena (`0x00800000..0x00A00000`) and stream output to app tile & serial.
+- `0x5F` — `sys_write(fd, ptr, len)`: Validate Ring 3 buffer within authorized user arena (`0x00800000..0x00A00000` or mapped `0x03000000..`) and stream output to app tile & serial.
 - `0x60` — `sys_getpid()`: Return active Ring 3 task PID.
-- `0x61` — `sys_exit(code)`: Terminate Ring 3 execution via syscall trampoline and zeroize user arena.
+- `0x61` — `sys_exit(code)`: Terminate Ring 3 execution via syscall trampoline and zeroize user arenas.
 - `0x62` — `sys_read(fd, ptr, len)`: Capability-checked Ring 3 buffer read.
 - `0x63` — `sys_sensor_open(sensor_id)`: Capability-checked Camera/Mic request (returns `-13 EACCES` for least-privilege apps).
+- `0x65` — `sys_fb_state(fb_cap, dst_ptr, len)`: PhysicalFrame-checked compositor snapshot read.
+- `0x66` — `sys_fb_present(fb_cap, dmg_ptr, count)`: PhysicalFrame-checked damage submission (forbids Trusted Bar writes).
+- `0x67` — `sys_read_key(buf, len)`: Trusted Input delivery to focused PID only (`-13 EACCES` unfocused, `-1 EPERM` overlays).
+- `0x68` — `sys_surface_info(shm_cap, desc_ptr, len)`: Query SharedSurface descriptor backing slot `0..3`.
+
+### Group 7: `hunt_std`, Network Sockets, CSPRNG, Extended Heap & Vault (`0x70` - `0x7C`)
+- `0x70` — `sys_net_socket(net_cap, domain, sock_type)`: Requires `CapabilityType::Network (READ|WRITE)`. Under Tor isolation (`net_policy=1`), raw UDP (`SOCK_DGRAM`) is blocked (`-1 EPERM`) to prevent WebRTC/clearnet DNS leaks.
+- `0x71` — `sys_net_connect(fd, ipv4_be, port)`: Enforces kernel kill-switch (`-101 ENETUNREACH` if tunnel DOWN) and blocks port `53` under Tor-only DNS isolation (`-1 EPERM`). Binds per-socket `ArtiTorController` stream-isolation token.
+- `0x72` — `sys_net_send(fd, ptr, len)`: Checks `KernelKillSwitch::check_egress` before queuing every packet (`-101 ENETUNREACH` if tunnel drops mid-transfer).
+- `0x73` — `sys_net_recv(fd, ptr, len)`: Non-blocking read from socket buffer (`-11 EAGAIN` if empty, `-101` if tunnel down).
+- `0x74` — `sys_net_close(fd)`: Close socket descriptor cleanly.
+- `0x75` — `sys_net_poll(pollfds_ptr, nfds, timeout_ms)`: Poll readiness (`POLLIN | POLLOUT | POLLERR | POLLHUP`). Sets `POLLERR|POLLHUP` immediately on tunnel drop.
+- `0x76` — `sys_getrandom(buf_ptr, len)`: Fills caller buffer from kernel `HuntCsprng` (ChaCha20 + RDSEED/RDRAND).
+- `0x77` — `sys_vault_write(file_cap, req_ptr, req_len)`: Capability-checked vault write requiring `CapabilityType::File (READ|WRITE)` and metadata scrubbing (`EXIF:`, `tEXt:`, `Author:` removal).
+- `0x78` — `sys_mmap_ext(bytes)`: Dynamically maps `U=1` pages inside Extended Ring 3 Arena (`0x0300_0000..0x03BF_FFFF`, `12 MiB` ceiling) strictly within manifest `max_mem_pages`, zeroized on exit.
+- `0x79` — `sys_thread_spawn(entry_ptr)`: Registers and bounds-checks Ring 3 task entrypoint inside user memory (`-14 EFAULT` on kernel pointers).
+- `0x7A` — `sys_futex_wait(uaddr, expected, timeout_ms)`: Compare-and-wait synchronization primitive (`-11 EAGAIN` if `*uaddr != expected`).
+- `0x7B` — `sys_futex_wake(uaddr, count)`: Wake waiting Ring 3 tasks on `uaddr`.
+- `0x7C` — `sys_vault_read(file_cap, req_ptr, req_len)`: Capability-checked read from scrubbed kernel vault slots.
 
 ---
 

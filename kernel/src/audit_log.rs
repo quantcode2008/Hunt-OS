@@ -8,8 +8,15 @@
 // that mutating any single byte of a historical entry invalidates verification.
 // ============================================================================
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 use crate::serial_print;
+
+static AUDIT_CHAIN_VERIFIED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_audit_log_verified() -> bool {
+    AUDIT_CHAIN_VERIFIED.load(Ordering::Acquire)
+}
 
 pub const AUDIT_LOG_CAP: usize = 32;
 
@@ -135,6 +142,7 @@ pub fn run_audit_log_boot_verification() -> Result<HashChainedAuditLog, &'static
     }
 
     let _ = verified_entries;
+    AUDIT_CHAIN_VERIFIED.store(true, Ordering::Release);
     serial_print("[AUDIT-LOG] SHA-256 hash-chained audit log verified on boot (5 entries, 1-bit tamper caught) PASSED\n")?;
     Ok(log)
 }

@@ -10,6 +10,7 @@ Generates & validates:
 Enforces strict total asset budget <= 8 MiB (plus compact kernel `.rodata` budget).
 """
 
+import json
 import math
 import os
 import re
@@ -29,6 +30,7 @@ ICONS_DIR = ASSETS_DIR / "icons"
 WALL_DIR = ASSETS_DIR / "wallpaper"
 GEN_DIR = ASSETS_DIR / "generated"
 MANIFEST_RS = ROOT / "kernel/src/gui/assets_manifest.rs"
+DESKTOP_CATALOG_JSON = ROOT / "userland/desktop_apps.json"
 
 ATLAS_SIZES = [16, 24, 32, 48]
 MAX_ASSET_BUDGET_BYTES = 8 * 1024 * 1024
@@ -562,6 +564,79 @@ pub const SPEC_ICON_NAMES: [&str; {len(offsets)}] = [
 /// Per-icon slice metadata `[16, 24, 32, 48]`: `(start_row_in_48px_sheet, icon_size)`.
 pub const ICON_ATLAS_ENTRIES: [[(usize, usize); 4]; {len(offsets)}] = [
 {chr(10).join(table_entries)}
+];
+"""
+
+    catalog = json.loads(DESKTOP_CATALOG_JSON.read_text(encoding="utf-8"))
+    left_dock_rows = []
+    for item in catalog["left_dock"]:
+        backed = "true" if item.get("backed", False) else "false"
+        active = "true" if item.get("default_active", False) else "false"
+        left_dock_rows.append(
+            f'    DockManifestEntry {{ id: "{item["id"]}", label: "{item["label"]}", icon: "{item["icon"]}", action: "{item["action"]}", backed: {backed}, default_active: {active} }},'
+        )
+    bottom_dock_rows = []
+    for item in catalog["bottom_dock"]:
+        backed = "true" if item.get("backed", False) else "false"
+        bottom_dock_rows.append(
+            f'    DockManifestEntry {{ id: "{item["id"]}", label: "{item["label"]}", icon: "{item["icon"]}", action: "{item["action"]}", backed: {backed}, default_active: false }},'
+        )
+    cat_rows = []
+    for item in catalog["categories"]:
+        cat_rows.append(
+            f'    CategoryManifestEntry {{ id: "{item["id"]}", label: "{item["label"]}", icon: "{item["icon"]}" }},'
+        )
+    app_rows = []
+    for item in catalog["apps"]:
+        backed = "true" if item.get("backed", False) else "false"
+        app_rows.append(
+            f'    AppManifestEntry {{ id: "{item["id"]}", name: "{item["name"]}", category: "{item["category"]}", icon: "{item["icon"]}", caps: "{item["caps"]}", status: "{item["status"]}", keywords: "{item["keywords"]}", backed: {backed} }},'
+        )
+
+    rs += f"""
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockManifestEntry {{
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub action: &'static str,
+    pub backed: bool,
+    pub default_active: bool,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryManifestEntry {{
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+}}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppManifestEntry {{
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub icon: &'static str,
+    pub caps: &'static str,
+    pub status: &'static str,
+    pub keywords: &'static str,
+    pub backed: bool,
+}}
+
+pub const LEFT_DOCK_MANIFEST: [DockManifestEntry; {len(left_dock_rows)}] = [
+{chr(10).join(left_dock_rows)}
+];
+
+pub const BOTTOM_DOCK_MANIFEST: [DockManifestEntry; {len(bottom_dock_rows)}] = [
+{chr(10).join(bottom_dock_rows)}
+];
+
+pub const LAUNCHER_CATEGORIES: [CategoryManifestEntry; {len(cat_rows)}] = [
+{chr(10).join(cat_rows)}
+];
+
+pub const LAUNCHER_APPS: [AppManifestEntry; {len(app_rows)}] = [
+{chr(10).join(app_rows)}
 ];
 """
     MANIFEST_RS.write_text(rs, encoding="utf-8")

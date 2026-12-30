@@ -39,7 +39,7 @@ cargo +nightly-2024-11-01 build \
     --target "${REPO_ROOT}/x86_64-hunt.json" -Zbuild-std=core,compiler_builtins \
     -Zbuild-std-features=compiler-builtins-mem --bin hunt_kernel_elf --release --features ui-classic ${OFFLINE_FLAG}
 objcopy --strip-all target/x86_64-hunt/release/hunt_kernel_elf target/hunt_kernel_classic.elf
-dd if=/dev/zero of=target/kernel_classic_padded.bin bs=512 count=1920 2>/dev/null
+dd if=/dev/zero of=target/kernel_classic_padded.bin bs=512 count=2048 2>/dev/null
 dd if=target/hunt_kernel_classic.elf of=target/kernel_classic_padded.bin conv=notrunc 2>/dev/null
 cat target/stage1.bin target/stage2.bin target/kernel_classic_padded.bin > target/disk_classic.img
 

@@ -5,7 +5,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-echo "==> 1. Verifying Zero JavaScript, Zero Outbound Telemetry, and Per-App Manifest/Icon/Tests..."
+echo "==> 1. Running Host Glass Shell Spec/Reference Match (1920x1080 & 1280x720)..."
+cargo +nightly-2024-11-01 test --manifest-path host_audit/Cargo.toml --release -- glass_shell_matches_spec_and_reference_at_1920x1080_and_1280x720 --nocapture
+
+echo "==> 2. Verifying Zero JavaScript, Zero Outbound Telemetry, and Per-App Manifest/Icon/Tests..."
 JS_COUNT=$(find . \( -path ./target -o -path ./.git -o -path ./.cargo-cache -o -path ./.venv-ml -o -path ./host_audit/target -o -path ./fuzz/target \) -prune -o -name '*.js' -print | wc -l)
 if [[ "${JS_COUNT}" -ne 0 ]]; then
     echo "FAIL: Found JavaScript files in repository!"
@@ -65,6 +68,7 @@ for marker in \
     "[TRUSTED-BAR] Kernel owns rows 0..24 (640x480x16, U=0); Ring 3 write faulted (#PF vec=14) & rejected cleanly" \
     "[PIXEL-CONSOLE] Ctrl+Alt+F1 & 2-crashes-in-60s fallback (640x480x16, purple frames, 8x8, F-key bar) PASSED" \
     "[ADAPTIVE-QUAL] Frame > 16ms dropped blur/glow to flat fills cleanly PASSED" \
+    "[GLASS-SHELL] Kernel Trusted Bar (RTC/Fox/Grid/Tor/VPN/Cam/Mic/Persona/HW-gated), docks, wallpaper, Ctrl+Space launcher & 1920x1080/1280x720 PASSED" \
     "[UI2-RULES] Ring3 per-app caps, TrustedBar real kernel state, PixelConsole, AdaptiveQuality & honest Not-available PASSED"; do
     if ! grep -qF "${marker}" "${LOG_FILE}"; then
         cat "${LOG_FILE}"

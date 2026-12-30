@@ -57,7 +57,7 @@ fn bcd_to_binary(bcd: u8) -> u8 {
     ((bcd >> 4) * 10) + (bcd & 0x0F)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtcTime {
     pub year: u16,
     pub month: u8,
@@ -65,6 +65,81 @@ pub struct RtcTime {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+}
+
+impl RtcTime {
+    /// Tomohiko Sakamoto weekday index (`0 = Sun .. 6 = Sat`).
+    pub const fn weekday_index(&self) -> usize {
+        const T: [u16; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let m = if self.month >= 1 && self.month <= 12 {
+            self.month as usize
+        } else {
+            1
+        };
+        let y = if m < 3 { self.year.saturating_sub(1) } else { self.year };
+        let d = if self.day > 1 { self.day as u16 } else { 1 };
+        ((y + y / 4 - y / 100 + y / 400 + T[m - 1] + d) % 7) as usize
+    }
+
+    pub const fn weekday_abbr(&self) -> &'static str {
+        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        DAYS[self.weekday_index() % 7]
+    }
+
+    pub const fn month_abbr(&self) -> &'static str {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let idx = (self.month.saturating_sub(1) as usize) % 12;
+        MONTHS[idx]
+    }
+
+    /// Format `"Tue, Dec 29 21:53"` into a fixed 24-byte stack buffer (zero heap).
+    pub fn format_topbar<'a>(&self, buf: &'a mut [u8; 24]) -> &'a str {
+        let wd = self.weekday_abbr().as_bytes();
+        let mo = self.month_abbr().as_bytes();
+        let day = self.day.clamp(1, 31);
+        let hr = self.hour % 24;
+        let min = self.minute % 60;
+        buf[0..3].copy_from_slice(&wd[..3]);
+        buf[3] = b',';
+        buf[4] = b' ';
+        buf[5..8].copy_from_slice(&mo[..3]);
+        buf[8] = b' ';
+        buf[9] = b'0' + (day / 10);
+        buf[10] = b'0' + (day % 10);
+        buf[11] = b' ';
+        buf[12] = b'0' + (hr / 10);
+        buf[13] = b'0' + (hr % 10);
+        buf[14] = b':';
+        buf[15] = b'0' + (min / 10);
+        buf[16] = b'0' + (min % 10);
+        core::str::from_utf8(&buf[..17]).unwrap_or("Thu, Jan 01 00:00")
+    }
+
+    /// Format `"21:53, Tue, Dec 29"` into a fixed 24-byte stack buffer (zero heap).
+    pub fn format_footer<'a>(&self, buf: &'a mut [u8; 24]) -> &'a str {
+        let wd = self.weekday_abbr().as_bytes();
+        let mo = self.month_abbr().as_bytes();
+        let day = self.day.clamp(1, 31);
+        let hr = self.hour % 24;
+        let min = self.minute % 60;
+        buf[0] = b'0' + (hr / 10);
+        buf[1] = b'0' + (hr % 10);
+        buf[2] = b':';
+        buf[3] = b'0' + (min / 10);
+        buf[4] = b'0' + (min % 10);
+        buf[5] = b',';
+        buf[6] = b' ';
+        buf[7..10].copy_from_slice(&wd[..3]);
+        buf[10] = b',';
+        buf[11] = b' ';
+        buf[12..15].copy_from_slice(&mo[..3]);
+        buf[15] = b' ';
+        buf[16] = b'0' + (day / 10);
+        buf[17] = b'0' + (day % 10);
+        core::str::from_utf8(&buf[..18]).unwrap_or("00:00, Thu, Jan 01")
+    }
 }
 
 pub fn read_rtc_time() -> Result<RtcTime, &'static str> {

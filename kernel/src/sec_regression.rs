@@ -95,8 +95,8 @@ fn test_signed_app_loader_breaks() -> Result<(), &'static str> {
         return Err("CRITICAL BUG: Over-privileged .happ loaded when it must fail!");
     }
 
-    // Mutate local scratch copy of signed HELLO_LIMITED_HAPP (max <= 16 KiB)
-    let mut tmp = [0u8; 16384];
+    // Mutate local scratch copy of signed HELLO_LIMITED_HAPP (max <= 32 KiB)
+    let mut tmp = [0u8; 32768];
     let n = HELLO_LIMITED_HAPP.len();
     if n < 180 || n > tmp.len() {
         return Err("Unexpected HELLO_LIMITED_HAPP fixture size");

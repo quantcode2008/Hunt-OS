@@ -7,7 +7,11 @@
 // ============================================================================
 
 use core::arch::asm;
+use core::arch::x86_64::__cpuid;
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::serial_print;
+
+static VMMOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 
 const PS2_DATA_PORT: u16 = 0x60;
 const PS2_STATUS_PORT: u16 = 0x64;
@@ -34,12 +38,31 @@ unsafe fn outb(port: u16, val: u8) {
     }
 }
 
+#[inline]
+fn read_status() -> u8 {
+    unsafe { inb(PS2_STATUS_PORT) }
+}
+
+#[inline]
+fn read_data() -> u8 {
+    unsafe { inb(PS2_DATA_PORT) }
+}
+
+#[inline]
+fn write_cmd(val: u8) {
+    unsafe { outb(PS2_COMMAND_PORT, val); }
+}
+
+#[inline]
+fn write_data(val: u8) {
+    unsafe { outb(PS2_DATA_PORT, val); }
+}
+
 /// Bounded wait until input buffer is empty (safe to write)
 fn wait_input_ready() -> Result<(), &'static str> {
     let mut timeout = 100_000usize;
     loop {
-        let status = unsafe { inb(PS2_STATUS_PORT) };
-        if (status & STATUS_INPUT_FULL) == 0 {
+        if (read_status() & STATUS_INPUT_FULL) == 0 {
             return Ok(());
         }
         timeout = match timeout.checked_sub(1) {
@@ -53,8 +76,7 @@ fn wait_input_ready() -> Result<(), &'static str> {
 fn wait_output_ready() -> Result<(), &'static str> {
     let mut timeout = 100_000usize;
     loop {
-        let status = unsafe { inb(PS2_STATUS_PORT) };
-        if (status & STATUS_OUTPUT_FULL) != 0 {
+        if (read_status() & STATUS_OUTPUT_FULL) != 0 {
             return Ok(());
         }
         timeout = match timeout.checked_sub(1) {
@@ -164,7 +186,7 @@ pub fn parse_mouse_packet(packet: &[u8; 3]) -> Result<MousePacket, &'static str>
     let y_sign = (flags & 0x20) != 0;
 
     let dx: i16 = if x_overflow {
-        0
+        if x_sign { -255 } else { 255 }
     } else if x_sign {
         ((packet[1] as u16) | 0xFF00) as i16
     } else {
@@ -172,7 +194,7 @@ pub fn parse_mouse_packet(packet: &[u8; 3]) -> Result<MousePacket, &'static str>
     };
 
     let dy: i16 = if y_overflow {
-        0
+        if y_sign { -255 } else { 255 }
     } else if y_sign {
         ((packet[2] as u16) | 0xFF00) as i16
     } else {
@@ -202,59 +224,174 @@ pub fn parse_mouse_packet_intellimouse(packet: &[u8; 4]) -> Result<MousePacket, 
     Ok(base)
 }
 
-/// Initialize the 8042 PS/2 controller, keyboard and mouse
-pub fn init_ps2() -> Result<(), &'static str> {
-    serial_print("[PS/2] Initializing Intel 8042 PS/2 Controller...\n")?;
-
-    // 1. Disable devices during setup
-    wait_input_ready()?;
-    unsafe { outb(PS2_COMMAND_PORT, 0xAD); } // Disable keyboard
-    wait_input_ready()?;
-    unsafe { outb(PS2_COMMAND_PORT, 0xA7); } // Disable mouse
-
-    // 2. Flush residual output buffer with timeout
+fn flush_ps2_output() {
     let mut flush_timeout = 1000usize;
-    while (unsafe { inb(PS2_STATUS_PORT) } & STATUS_OUTPUT_FULL) != 0 {
-        let _ = unsafe { inb(PS2_DATA_PORT) };
+    while (read_status() & STATUS_OUTPUT_FULL) != 0 {
+        let _ = read_data();
         flush_timeout = match flush_timeout.checked_sub(1) {
             Some(t) => t,
             None => break,
         };
     }
+}
+
+fn send_ps2_mouse_cmd(cmd: u8) -> Result<u8, &'static str> {
+    wait_input_ready()?;
+    write_cmd(0xD4); // Route next data byte to Port 2 (PS/2 Mouse)
+    wait_input_ready()?;
+    write_data(cmd);
+    if wait_output_ready().is_ok() {
+        Ok(read_data())
+    } else {
+        Ok(0)
+    }
+}
+
+/// Initialize the 8042 PS/2 controller, keyboard and mouse (stream mode 0xF4)
+pub fn init_ps2() -> Result<(), &'static str> {
+    serial_print("[PS/2] Initializing Intel 8042 PS/2 Controller...\n")?;
+
+    // 1. Disable devices during setup
+    wait_input_ready()?;
+    write_cmd(0xAD); // Disable keyboard
+    wait_input_ready()?;
+    write_cmd(0xA7); // Disable mouse
+
+    // 2. Flush residual output buffer with timeout
+    flush_ps2_output();
 
     // 3. Controller Self-Test (Command 0xAA)
     wait_input_ready()?;
-    unsafe { outb(PS2_COMMAND_PORT, 0xAA); }
+    write_cmd(0xAA);
     if wait_output_ready().is_ok() {
-        let result = unsafe { inb(PS2_DATA_PORT) };
+        let result = read_data();
         if result != 0x55 {
             return Err("PS/2 controller self-test failed (expected 0x55)");
         }
         serial_print("[PS/2] Controller self-test passed (0x55)\n")?;
     }
 
-    // 4. Enable First Port (Keyboard) and Second Port (Mouse)
+    // 4. Enable First Port (Keyboard) and Second Port (Mouse) + ungate clocks in Config Byte
     wait_input_ready()?;
-    unsafe { outb(PS2_COMMAND_PORT, 0xAE); } // Enable keyboard
+    write_cmd(0xAE); // Enable keyboard
     wait_input_ready()?;
-    unsafe { outb(PS2_COMMAND_PORT, 0xA8); } // Enable mouse
+    write_cmd(0xA8); // Enable mouse (Port 2)
+
+    wait_input_ready()?;
+    write_cmd(0x20); // Read Controller Configuration Byte
+    if wait_output_ready().is_ok() {
+        let mut cfg = read_data();
+        cfg &= !0x33; // Clear clock-disable bits (4, 5) & poll-clean IRQ bits (0, 1)
+        wait_input_ready()?;
+        write_cmd(0x60); // Write Controller Configuration Byte
+        wait_input_ready()?;
+        write_data(cfg);
+    }
+
+    // 5. Configure PS/2 mouse defaults (0xF6) and Enable Data Reporting (0xF4)
+    let _ = send_ps2_mouse_cmd(0xF6)?;
+    let _ = send_ps2_mouse_cmd(0xF4)?;
+    flush_ps2_output();
 
     serial_print("[PS/2] Keyboard and mouse interfaces active\n")?;
     Ok(())
 }
 
-/// Non-blocking PS/2 read returning `(is_mouse_aux, byte)` if Output Buffer Full (0x64 bit 0).
-pub fn try_read_ps2_byte() -> Option<(bool, u8)> {
-    // SAFETY: Non-blocking read of Intel 8042 status (0x64) and data (0x60) ports. Logged as UNSAFE-0001.
+/// Flush any stale bytes queued in the 8042 output buffer.
+pub fn flush_ps2_pending() {
+    flush_ps2_output();
+}
+
+#[inline]
+unsafe fn vmmouse_cmd(cmd: u32, param: u32) -> (u32, u32, u32, u32) {
+    let eax: u32;
+    let ebx: u32;
+    let ecx: u32;
+    let edx: u32;
+    // SAFETY: VMMouse port 0x5658 is only queried under hypervisor CPUID bit 31; rbx preserved around I/O. Logged as UNSAFE-0001.
     unsafe {
-        let status = inb(PS2_STATUS_PORT);
-        if (status & STATUS_OUTPUT_FULL) == 0 {
+        asm!(
+            "push rbx",
+            "mov ebx, {p:e}",
+            "in eax, dx",
+            "mov {p:e}, ebx",
+            "pop rbx",
+            inout("eax") 0x564D_5868u32 => eax,
+            p = inout(reg) param => ebx,
+            inout("ecx") cmd => ecx,
+            inout("edx") 0x5658u32 => edx,
+            options(nomem, preserves_flags),
+        );
+    }
+    (eax, ebx, ecx, edx)
+}
+
+/// Probe and enable QEMU/VMware VMMouse absolute pointer (`0x5658`) when running under a hypervisor.
+pub fn init_vmmouse() -> bool {
+    // SAFETY: Checks CPUID.1:ECX[31] (hypervisor present) before probing VMMouse I/O port 0x5658. Logged as UNSAFE-0001.
+    let ok = unsafe {
+        if (__cpuid(1).ecx & (1 << 31)) == 0 {
+            false
+        } else if vmmouse_cmd(10, 0).1 != 0x564D_5868 {
+            false
+        } else {
+            let _ = vmmouse_cmd(41, 0x4541_4552); // VMMOUSE_ENABLE
+            let (st, _, _, _) = vmmouse_cmd(40, 0); // ABSPOINTER_STATUS = 40
+            let words = st & 0xFFFF;
+            if (st & 0xFFFF_0000) == 0 && words > 0 {
+                let _ = vmmouse_cmd(39, words.min(4)); // ABSPOINTER_DATA = 39
+            }
+            let _ = vmmouse_cmd(41, 0x5342_4152); // VMMOUSE_REQUEST_ABSOLUTE
+            true
+        }
+    };
+    VMMOUSE_ENABLED.store(ok, Ordering::Relaxed);
+    if ok {
+        let _ = serial_print("[PS/2] VMMouse absolute pointer enabled (0x5658)\n");
+    }
+    ok
+}
+
+/// Non-blocking VMMouse poll returning `(abs_x 0..65535, abs_y 0..65535, left_button)` if available.
+pub fn vmmouse_poll() -> Option<(u16, u16, bool)> {
+    if !VMMOUSE_ENABLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    // SAFETY: VMMouse verified active in init_vmmouse(). Logged as UNSAFE-0001.
+    unsafe {
+        let (status, _, _, _) = vmmouse_cmd(40, 0); // ABSPOINTER_STATUS = 40
+        if (status & 0xFFFF_0000) == 0xFFFF_0000 {
+            let _ = vmmouse_cmd(41, 0x4541_4552);
+            let (st, _, _, _) = vmmouse_cmd(40, 0);
+            let w = st & 0xFFFF;
+            if (st & 0xFFFF_0000) == 0 && w > 0 {
+                let _ = vmmouse_cmd(39, w.min(4));
+            }
+            let _ = vmmouse_cmd(41, 0x5342_4152);
             return None;
         }
-        let is_mouse = (status & 0x20) != 0;
-        let data = inb(PS2_DATA_PORT);
-        Some((is_mouse, data))
+        if (status & 0xFFFF) < 4 {
+            return None;
+        }
+        let (buttons, x, y, _z) = vmmouse_cmd(39, 4); // ABSPOINTER_DATA = 39
+        Some(((x & 0xFFFF) as u16, (y & 0xFFFF) as u16, (buttons & 0x20) != 0))
     }
+}
+
+#[inline]
+pub fn vmmouse_active() -> bool {
+    VMMOUSE_ENABLED.load(Ordering::Relaxed)
+}
+
+/// Non-blocking PS/2 read returning `(is_mouse_aux, byte)` if Output Buffer Full (0x64 bit 0).
+pub fn try_read_ps2_byte() -> Option<(bool, u8)> {
+    let status = read_status();
+    if (status & STATUS_OUTPUT_FULL) == 0 {
+        return None;
+    }
+    let is_mouse = (status & 0x20) != 0;
+    let data = read_data();
+    Some((is_mouse, data))
 }
 
 /// In-kernel fuzzer testing PS/2 scancode and mouse packet parsers against malformed inputs
