@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_huntdoc, fuzz_fs_and_app_parsers]
+        target: [fuzz_huntdoc, fuzz_fs_and_app_parsers, fuzz_browser_parsers]
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies

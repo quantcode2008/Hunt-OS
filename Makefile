@@ -305,9 +305,13 @@ test-prereq: disk
 	@chmod +x tests/test_prereq_infra.sh
 	@./tests/test_prereq_infra.sh
 
+test-browser: disk
+	@chmod +x tests/test_browser_layer.sh
+	@./tests/test_browser_layer.sh
+
 test: test-step0
 
-test-all: test-step0 test-step1 test-capability test-sec-regression test-drivers test-crypto test-fs test-net test-leak test-prereq test-gui test-gui-classic test-display test-argb test-assets test-huntdoc test-manual test-wm test-parity test-input test-features test-ui2 test-happ test-pixel-console test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
+test-all: test-step0 test-step1 test-capability test-sec-regression test-drivers test-crypto test-fs test-net test-leak test-prereq test-browser test-gui test-gui-classic test-display test-argb test-assets test-huntdoc test-manual test-wm test-parity test-input test-features test-ui2 test-happ test-pixel-console test-hardening test-unit test-perf test-hw-matrix test-release test-custom test-uefi test-limine test-legacy test-tamper
 
 clean:
-	rm -rf $(TARGET_DIR) userland/hello_app/target userland/anomaly_service/target userland/compositor_svc/target userland/prereq_probe/target
+	rm -rf $(TARGET_DIR) userland/hello_app/target userland/anomaly_service/target userland/compositor_svc/target userland/prereq_probe/target userland/tor_browser/target userland/hunt_browser/target

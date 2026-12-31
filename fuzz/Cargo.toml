@@ -10,6 +10,12 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 hunt_host_audit = { path = "../host_audit" }
+hunt_browser = { path = "../userland/hunt_browser" }
+
+[[bin]]
+name = "fuzz_browser_parsers"
+path = "fuzz_targets/fuzz_browser_parsers.rs"
+doc = false
 
 [[bin]]
 name = "fuzz_syscall_abi"

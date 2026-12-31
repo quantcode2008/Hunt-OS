@@ -19,8 +19,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--elf", required=True, help="Input stripped Ring 3 ELF binary")
     ap.add_argument("--name", default="prereq_probe")
+    ap.add_argument("--browser-elf", default="", help="Optional signed tor_browser ELF binary")
     ap.add_argument("--max-pages", type=int, default=2048)
     ap.add_argument("--out-happ", default="target/prereq_probe.happ")
+    ap.add_argument("--out-browser-happ", default="target/tor_browser.happ")
     ap.add_argument("--out-disk", default="target/apps_disk.img")
     args = ap.parse_args()
 
@@ -52,6 +54,24 @@ def main() -> int:
         (args.name, good_bundle),
         ("tampered_probe", bytes(bad_bundle)),
     ]
+
+    if args.browser_elf:
+        with open(args.browser_elf, "rb") as bf:
+            b_elf = bf.read()
+        b_manifest = sign_happ.build_manifest(
+            "tor-browser",
+            cap_entries=[(0x0A, 0x03), (0x0B, 0x03), (0x04, 0x01)],
+            allow_camera=0,
+            allow_mic=0,
+            net_policy=1,
+            max_mem_pages=args.max_pages,
+            icon="tor_browser",
+            category="network",
+            entry="_start",
+        )
+        sign_happ.write_happ(args.out_browser_happ, b_manifest, b_elf, signed=True, seed=seed)
+        with open(args.out_browser_happ, "rb") as bf:
+            entries.append(("tor-browser", bf.read()))
 
     toc = bytearray(512)
     toc[0:8] = b"HNTHAPP2"

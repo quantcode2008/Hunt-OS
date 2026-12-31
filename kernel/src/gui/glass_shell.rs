@@ -895,19 +895,19 @@ pub fn render_glass_desktop_shell(
     let url_r = ArgbRect::new(bw.x + 92, url_y, (bw.w - 260).max(120), 26);
     surf.fill_rounded_rect_aa(url_r, 5, bw, 0xFF16_161A);
     surf.draw_rounded_border_1px(url_r, 5, bw, 0xFF2E_1618);
-    draw_ui_text(&mut surf, sans, FontRole::UiSans, gcache, glyph_pool, url_r.x + 12, url_r.y + 5, f_body, "hunt-news.onion (Local HuntDoc / Tor Ready)", url_r, 0xFFF4_F4F5);
+    draw_ui_text(&mut surf, sans, FontRole::UiSans, gcache, glyph_pool, url_r.x + 12, url_r.y + 5, f_body, "about:hunt  (Network: not available)", url_r, 0xFFF4_F4F5);
 
     let circ_r = ArgbRect::new(url_r.x + url_r.w + 10, url_y, 136, 26);
-    let circ_s = if tb.tor_on { "Circuit: Isol" } else { "Tor: OFF" };
-    let (cbg, cbd, cfg) = if tb.tor_on { (0xFF09_280B, 0xFF22_C55E, 0xFF4A_DE80) } else { (0xFF3A_0808, 0xFFFF_6B6B, 0xFFFF_6B6B) };
+    let circ_s = "Net: not avail";
+    let (cbg, cbd, cfg) = (0xFF27_272A, 0xFF71_717A, 0xFFA1_A1AA);
     draw_status_pill(&mut surf, circ_r, cbg, cbd, cfg, circ_s, f_cap, sans, gcache, glyph_pool, bw);
 
     let hero_y = url_y + 38;
     let hero_fox = if layout.width >= 1600 { 72 } else { 48 };
     draw_fox_vector_emblem(&mut surf, bw.x + 34, hero_y + 4, hero_fox, bw);
-    draw_ui_text(&mut surf, sans, FontRole::UiSans, gcache, glyph_pool, bw.x + 48 + hero_fox, hero_y + 12, f_title + 8, "HUNT NEWS", bw, 0xFFF4_F4F5);
+    draw_ui_text(&mut surf, sans, FontRole::UiSans, gcache, glyph_pool, bw.x + 48 + hero_fox, hero_y + 12, f_title + 8, "HUNT BROWSER", bw, 0xFFF4_F4F5);
     surf.fill_rect_clipped(ArgbRect::new(bw.x + 28, hero_y + hero_fox + 10, bw.w - 56, 1), bw, 0xFFC5_191B);
-    draw_ui_text(&mut surf, mono, FontRole::TerminalMono, gcache, glyph_pool, bw.x + 28, hero_y + hero_fox + 22, f_body, "Privacy first. Security always. Freedom forever.", bw, 0xFFE2_E8F0);
+    draw_ui_text(&mut surf, mono, FontRole::TerminalMono, gcache, glyph_pool, bw.x + 28, hero_y + hero_fox + 22, f_body, "Network: not available (No JS, no plugins, offline shell).", bw, 0xFFE2_E8F0);
 
     let b_foot_y = bw.y + bw.h - 34;
     surf.fill_rect_clipped(ArgbRect::new(bw.x + 1, b_foot_y - 6, bw.w - 2, 1), bw, 0xFF2E_1618);
@@ -920,9 +920,9 @@ pub fn render_glass_desktop_shell(
         bw.x + 24,
         b_foot_y,
         f_cap,
-        if tb.tor_on { "Kill switch: ACTIVE  |  Stream isolated" } else { "Kill switch: BLOCKED (Tor OFF)" },
+        "Kill switch: ACTIVE  |  Network: not available",
         bw,
-        if tb.tor_on { 0xFF4A_DE80 } else { 0xFFFF_6B6B },
+        0xFFA1_A1AA,
     );
     draw_status_pill(&mut surf, ArgbRect::new(bw.x + bw.w - 134, b_foot_y - 2, 118, 24), 0xFF8A_0700, 0xFFD1_5659, 0xFFF8_FAFC, "New Identity", f_cap, sans, gcache, glyph_pool, bw);
 

@@ -1,0 +1,14 @@
+{
+  "name": "tor-browser",
+  "version": "0.1.0",
+  "ring": 3,
+  "category": "network",
+  "icon": "tor_browser",
+  "capabilities": ["Network(Tor,R|W)", "File(R|W)", "Endpoint(R)"],
+  "net_policy": 1,
+  "max_mem_pages": 2048,
+  "entry": "_start",
+  "transport": "UnavailableTransport",
+  "smoke_test": "tests/test_browser_layer.sh",
+  "capability_denial_test": "Verified Camera/Mic -13 EACCES and non-Tor UDP/port-53 refusal"
+}

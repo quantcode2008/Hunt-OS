@@ -620,22 +620,24 @@ pub fn run_external_disk_happ_if_present() -> Result<(), &'static str> {
                         true,
                     )?;
                     if rep.exit_code != 0 {
-                        return Err("Disk-loaded Ring 3 prereq_probe exited non-zero");
+                        return Err("Disk-loaded Ring 3 app exited non-zero");
                     }
-                    // 2. Verify missing Network capability denies SYS_NET_SOCKET cleanly
-                    let deny_rep = crate::syscall::execute_ring3_elf_with_opts(
-                        app.payload,
-                        202,
-                        1_764_800_000_000,
-                        &[],
-                        app.manifest.net_policy,
-                        app.manifest.max_mem_pages,
-                        true,
-                    )?;
-                    if deny_rep.net_denied_count == 0 {
-                        return Err("SECURITY BREACH: Ring 3 app without Network cap was not denied SYS_NET_SOCKET!");
+                    // 2. Verify capability-less network denial on `prereq_probe`
+                    if app.manifest.app_name_str() == "prereq_probe" {
+                        let deny_rep = crate::syscall::execute_ring3_elf_with_opts(
+                            app.payload,
+                            202,
+                            1_764_800_000_000,
+                            &[],
+                            app.manifest.net_policy,
+                            app.manifest.max_mem_pages,
+                            true,
+                        )?;
+                        if deny_rep.net_denied_count == 0 {
+                            return Err("SECURITY BREACH: Ring 3 app without Network cap was not denied SYS_NET_SOCKET!");
+                        }
+                        serial_print("[DISK-HAPP] Capability-less app denied SYS_NET_SOCKET (-1 EPERM) PASSED\n")?;
                     }
-                    serial_print("[DISK-HAPP] Capability-less app denied SYS_NET_SOCKET (-1 EPERM) PASSED\n")?;
                     Ok(true)
                 }
                 Err(AppLoadError::InvalidSignature) | Err(AppLoadError::BadHeader) => {

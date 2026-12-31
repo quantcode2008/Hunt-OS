@@ -13,7 +13,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
 FUZZ_SECONDS="${FUZZ_SECONDS:-3600}"
-TARGETS=("fuzz_huntdoc" "fuzz_fs_and_app_parsers")
+TARGETS=("fuzz_huntdoc" "fuzz_fs_and_app_parsers" "fuzz_browser_parsers")
 if [[ "${INCLUDE_ALL_FUZZ:-0}" == "1" ]]; then
     TARGETS+=("fuzz_syscall_abi" "fuzz_net_leak_filter")
 fi
